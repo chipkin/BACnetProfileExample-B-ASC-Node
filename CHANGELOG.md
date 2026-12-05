@@ -45,6 +45,8 @@ and this project adheres to
   (the DeviceCommunicationControl callback's `errorCode` Buffer was not seeded
   from the stack's preset; fixed in the stack since 6.x `69b6249f`) and the note
   about the BTL run are gone.
+- CI: the checkout no longer leaves the access token in `.git/config`
+  (`persist-credentials: false`).
 
 ### Fixed
 
