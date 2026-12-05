@@ -38,6 +38,8 @@ and this project adheres to
   port with the C++ one. History notes are gone.
 - **Plain words instead of undefined terms** ("Simulation", "BACnet Surface",
   "Failure Mode", "Peer", "Profile Function"); the README defines the Wire Tests.
+- **`tests/discovery_test.py`** describes its three named Network Port reads
+  instead of citing issue numbers, in its comments and check messages.
 - **TUTORIAL.md** lists what the Network Port needs you to serve.
 - **TODO.md** lists open items only. The record of the fixed Node adapter defect
   (the DeviceCommunicationControl callback's `errorCode` Buffer was not seeded
