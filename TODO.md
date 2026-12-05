@@ -1,55 +1,43 @@
 # TODO
 
-Defects found while porting this example to stack `6.x` @ `64b2cfac5` (Node
-package 6.1.2), each with its upstream issue and evidence. Re-checked at the
-pin `6.x` @ `29b83de6`: still present. **Fixed since the pin `6.x` @
-`69b6249f`, and still fixed at the current pin, `6.x` @ `1e7dffe2b`** (see
-Status below); kept here as the record.
+Open items and known limits at 1.2.1. Nothing here stops the example from
+building, running or answering a client as [README.md](README.md) describes. Where
+a line has a `ref:` tag, quote it when you contact Chipkin support.
 
-## Adapter defect, [cas-bacnet-stack#3969](https://github.com/chipkin/cas-bacnet-stack/issues/3969): the DeviceCommunicationControl wrapper hands JS an unseeded errorCode Buffer
+## Known gaps
 
-**Where.** `submodules/cas-bacnet-stack/adapters/node/@chipkin/cas-bacnet-stack/src/interface_callbacks.cc`,
-`RegisterCallbackDeviceCommunicationControlWrapped` (around line 2631):
+- **`common/` sends a frame the stack marks as a broadcast to the one address the stack
+  gave, as a unicast.** The shared `common/` helper (the same design is in every
+  example of the series) does this, so a router or gateway's reply that cl. 6.4.2
+  requires to be a broadcast goes only to the requester. No effect on this controller
+  has been observed. Fix: change `common/`, then copy it into every example.
+- **The device hears its own broadcasts.** The operating system delivers a datagram
+  sent to the subnet broadcast address back to the sending socket, so the start-up
+  I-Am, every I-Am heartbeat and any Who-Is answer are received by the device
+  itself. It is harmless on a controller with no router port, like this one.
+  (ref: stack #4604)
+- **On Windows the Wire Tests cannot hear the heartbeat on the wire.** A second
+  socket cannot share the example's UDP port there, so `dcc_test.py` counts the
+  example's own `TX ... (broadcast) ... I-Am` console lines instead; on Linux and
+  macOS it checks the wire as well.
 
-```cpp
-Napi::Buffer<uint32_t> errorCodeBuffer = Napi::Buffer<uint32_t>::New(env, sizeof(uint32_t));
-...
-memcpy_s(errorCode, sizeof(uint32_t), errorCodeBuffer.Data(), sizeof(uint32_t));
-```
+## Not implemented, on purpose
 
-`Napi::Buffer::New` is not zero-filled, the buffer is never seeded from the
-stack's preset `*errorCode`, and it is copied back unconditionally. The
-`SetProperty*` wrappers in the same file (e.g. `RegisterCallbackSetPropertyReal`,
-around line 1559) seed it from `*errorCode` with the comment "Napi::Buffer::New
-is not zero-filled ... Seed it from the stack's preset so a JS callback that
-leaves it untouched ... hands back success, not heap garbage". The DCC wrapper
-does not. (It also allocates `sizeof(uint32_t)` *elements* of `uint32_t`, 16
-bytes, where 4 are meant - harmless.)
-
-**Effect at this pin.** None on the wire for a callback that follows the rule
-"set `errorCode` on every `false` return", which `main.ts` does.
-`BACnetDeviceCommunicationControlProcessor.cpp` (line ~172) reads `errorCode`
-only after a `false` return, and maps any value other than
-`optional-functionality-not-supported` / `service-request-denied` to SECURITY /
-password-failure, so a JS callback that returns `false` without naming an error
-gets password-failure rather than a garbage code. The garbage copied back on a
-`true` return is never read.
-
-**Workaround.** None needed; `main.ts` names the error on every `false` return
-(the same contract the C++ reference documents). Not patched here: the adapter
-is used in place from the submodule.
-
-**Status at `6.x` @ `69b6249f`: fixed.** The wrapper now allocates a 4-byte
-buffer, seeds it from the stack's `*errorCode` (zero when none) and copies it
-back only into a non-null `errorCode`. `main.ts` is unchanged: its
-`errorCode.writeUInt32LE(..., 0)` fits the 4-byte buffer, and
-`tests/dcc_test.py` passes at this pin.
-
-## Open items at v1.2.1
-
-None in the example or the stack. The BTL run has no FAIL. Four DeviceCommunicationControl
-rows (9.24.1.6, .8, .9, .10) are skipped because the test tool cannot hear the
-unsolicited I-Am heartbeat that DISABLE_INITIATION silences when it runs on the
-same computer as the device (the heartbeat is broadcast to the device's own UDP
-port). A limit of the test tool, not a defect in this example; `tests/dcc_test.py`
-covers silencing and resuming the heartbeat.
+- **No ReadPropertyMultiple, COV, alarming, scheduling, trending or
+  ReinitializeDevice.** A B-ASC does not require them (ANSI/ASHRAE 135-2024 Annex
+  L.4.3); [B-AAC](https://github.com/chipkin/BACnetProfileExample-B-AAC-CPP) adds
+  most of them.
+- **The DeviceCommunicationControl password is set at start-up**
+  (`--dcc-password`), not over the network, and it crosses the wire in plaintext:
+  it is a guard against accidents, not a security boundary.
+- **The Device's `Object_Name` and instance are set at start-up** (`--deviceName`,
+  `--deviceID`), not over the network, and are not kept across a restart. Start the
+  example with the same options each time.
+- **Commanded values are not kept across a restart.** Every output starts at its
+  `Relinquish_Default` with an empty `Priority_Array`.
+- **The valve, relay and drive are simulated.** Replace `ActuatorSimulationTick()`
+  in `main.ts` with your own output driver and feedback sampling to use real
+  hardware (TUTORIAL.md explains how).
+- **No `--xml` option** (the C++ example has one).
+- **No prebuilt binary.** `npm install` compiles the stack addon on your machine; a
+  tagged release carries source only.

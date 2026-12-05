@@ -11,14 +11,15 @@ announces itself with an **I-Am heartbeat** every 5 s - the message a management
 station's DeviceCommunicationControl visibly silences and lets resume. Each
 output **does what the winning command says** (a heating valve, a relay and a
 drive, each reporting back through an input), and a disconnected valve shows up
-as a **fault**. The valve, relay and drive are a
-[Simulation](#the-actuator-simulation); everything BACnet does with them is real.
+as a **fault**. The valve, relay and drive are
+[simulated](#the-actuator-simulation); everything BACnet does with them is real.
 
 It is the Node.js edition of
-[BACnetProfileExample-B-ASC-CPP](https://github.com/chipkin/BACnetProfileExample-B-ASC-CPP)
-(v1.4.0): the same device, the same objects and properties, the same commanding,
-Simulation, heartbeat and DeviceCommunicationControl handling, and the same Wire
-Tests - a client cannot tell the two apart on the wire.
+[BACnetProfileExample-B-ASC-CPP](https://github.com/chipkin/BACnetProfileExample-B-ASC-CPP):
+the same device, checked by the same [Wire Tests](#wire-tests). It calls the
+CAS BACnet Stack through the stack's own npm package,
+`@chipkin/cas-bacnet-stack`: a native Node addon, which `npm install` compiles
+from the stack submodule (see [Build](#build)).
 
 **[Tagged source releases](https://github.com/chipkin/BACnetProfileExample-B-ASC-Node/releases)**
 - there is no prebuilt binary to download; `npm install` compiles the CAS BACnet
@@ -30,9 +31,9 @@ Stack addon locally (see [Build](#build) below).
   Statement: every object, every property, and who answers it.
 
 > **Versions:** this document describes **example v1.2.1**, built and verified
-> against **CAS BACnet Stack 6.0.23** (`6.x` @ `1e7dffe2b`; its Node package
-> `@chipkin/cas-bacnet-stack` 6.1.2, built as the production addon), at
-> **Protocol_Revision 30**, with the vendored Node `common/` helper at
+> against **CAS BACnet Stack 6.0.23** (`6.x` @ `1e7dffe2b`, built as the
+> production Node addon), at **Protocol_Revision 30**, with the vendored Node
+> `common/` helper at
 > **v3.1.0**, on **Node.js 24.21**. Running the example prints the example,
 > stack and `common/` versions - if what it prints disagrees with this line,
 > trust the program and check `CHANGELOG.md`.
@@ -40,72 +41,29 @@ Stack addon locally (see [Build](#build) below).
 > **Protocol_Revision** is the revision of the ASHRAE 135 standard a device claims to conform
 > to. It is a number every BACnet device advertises, and it changes real behaviour: at revision
 > 20 and above, for example, the deprecated plain `disable` form of
-> DeviceCommunicationControl must be rejected (see [DeviceCommunicationControl](#devicecommunicationcontrol-the-b-asc-addition) below).
+> DeviceCommunicationControl must be rejected (see [DeviceCommunicationControl](#devicecommunicationcontrol-dm-dcc-b) below).
 
-## DeviceCommunicationControl (the B-ASC addition)
+## What is the B-ASC (Application Specific Controller) profile?
 
-`DeviceCommunicationControl` lets a management station tell a device to go quiet -
-useful to silence a misbehaving or noisy device during commissioning - and later
-to resume. The request carries:
+**B-ASC (BACnet Application Specific Controller)**, defined in Annex L.4.3 of
+ANSI/ASHRAE 135, is a controller with limited resources, built for one job - a
+VAV box, a fan coil, a unit ventilator. The standard describes it as *"intended
+for use in a specific application"* with *"limited programmability."*
 
-- an **enable/disable** choice,
-- an optional **time duration** (minutes) after which the device re-enables on its
-  own, and
-- an optional **password**.
+It does everything a **B-SA** (Smart Actuator) does - a client reads its values
+and commands its outputs with **WriteProperty** - and adds one device-management
+capability: it responds to **DeviceCommunicationControl**, so a management
+station can tell it to stop initiating messages, and later to resume. It does not
+have to support COV, alarming, scheduling or trending, and this example
+implements none of them on purpose.
 
-The CAS BACnet Stack runs the actual enable/disable state machine and the
-re-enable timer; this example's callback (`DeviceCommunicationControl` in
-`main.ts`) just **validates the password** and logs what was asked.
+It is still a full BACnet device: a **Device** object, a **Network Port** object,
+and every object exposes all of its **required properties**. The CAS BACnet Stack
+generates most of them; this example supplies the application-specific ones.
+[docs/PICS.md](docs/PICS.md) lists every property and who answers it.
 
-Concretely, the callback:
-
-1. Rejects a request for any device instance other than this one, naming
-   `optional-functionality-not-supported` on the wire.
-2. Compares the supplied password (a `Buffer` holding exactly the octets the
-   request carried) to the configured one (`g_dccPassword`, set with
-   `--dcc-password`, as UTF-8 octets) by **length first, then bytes** - never as
-   decoded strings, because a BACnet CharacterString may legitimately contain an
-   embedded NUL. A device with no configured password (the shipped default)
-   accepts any request. A mismatch is rejected with `errorCode =
-   ERROR_CODE_PASSWORD_FAILURE`, which the stack pairs with `Error Class =
-   SECURITY` (clause 16.1.1.3.1).
-3. On a correct (or absent) password, accepts and logs the requested action -
-   `enable`, the deprecated `disable`, or `disable-initiation` - and the
-   optional time duration.
-4. **Sets `errorCode` on every `false` return, with no exception.** Unlike the
-   `SetProperty*` callbacks (which have a sensible `write-access-denied`
-   fallback), DeviceCommunicationControl has no sensible default: at this Stack
-   Pin, on `false`, the stack answers `Error Class = SERVICES` only for
-   `optional-functionality-not-supported` and `service-request-denied`, and
-   turns any other code - including whatever an unset `errorCode` holds - into
-   `SECURITY` / `password-failure`. `main.ts` always names the error it means.
-
-> **Protocol_Revision >= 20 note:** the plain **`disable`** value (stop initiating
-> *and* responding) is **deprecated**. At Protocol_Revision 30 the stack rejects it
-> with `service-request-denied`, as 135-2024 clause 16.1.2 requires ("If the
-> request is valid and the 'Enable/Disable' parameter is the deprecated value
-> DISABLE, the request shall be ignored..."). The modern choice is
-> **`disable-initiation`**. So only `enable` and `disable-initiation` take
-> effect. The callback still logs what the client asked for on the deprecated
-> path, because the rejection happens in the stack after the callback returns.
-
-**What you can observe.** Clause 16.1.2 stops a device initiating messages
-*other than* I-Am and I-Have sent in answer to Who-Is and Who-Has - so
-`disable-initiation` is only visible on a device that initiates something. This
-one does: an unsolicited **I-Am heartbeat** every 5 s (`HeartbeatTick()`,
-section 2d of `main.ts`; I-Am is the service DM-DDB-B has the device initiate,
-so the BACnet Surface does not grow). After a `disable-initiation` the heartbeat
-**stops** - the stack refuses to send it - while ReadProperty, WriteProperty and
-Who-Is are still answered. After an `enable`, or when the request's time
-duration runs out, it **resumes**. The example keeps no communication state of
-its own: it asks for a heartbeat every 5 s and the stack decides. A product
-would announce far less often (minutes, or not at all); 5 s keeps the
-demonstration watchable.
-
-The example ships with **no password** (accept any request). Start it with
-`--dcc-password <string>` to require one; a missing or wrong password is then
-rejected with `Error Class = SECURITY`, `Error Code = password-failure`. In your
-product, set the password from your own configuration.
+More: [the B-ASC profile](https://bacnetstack.com/documentation/profiles/b-asc/) on
+bacnetstack.com, and [all the profiles](https://bacnetstack.com/profiles/).
 
 ## The device this example creates
 
@@ -131,16 +89,15 @@ colour-naming convention (Device is always "Chipkin Example B-ASC").
 
 What a B-ASC is for, from Annex L.4.3 of ANSI/ASHRAE 135-2024: a B-SA's
 *"Ability to allow modification of some or all of its BACnet objects by another
-device"*, plus *"Ability to respond to communication control messages"*. Against
-a **Peer** - a controller and a management station (any BACnet client, or the
-Python client in [`tests/`](tests/README.md)):
+device"*, plus *"Ability to respond to communication control messages"*. A
+controller and a management station (any BACnet client, or the Python client in
+[`tests/`](tests/README.md)) use it like this:
 
-1. **Commanded.** The Peer writes Analog Output 1 = `24.0` at priority 8: the
+1. **Commanded.** The client writes Analog Output 1 = `24.0` at priority 8: the
    temperature (Analog Input 1) climbs to `24.0`. A write at a lower priority
    changes nothing; relinquishing hands the output to the next command, then to
    `Relinquish_Default` (`20.0`). Binary and Multi-State Output 1 work the same
-   way, with Binary Input 1 and Multi-State Input 1 as their feedback - exactly
-   as in the B-SA example.
+   way, with Binary Input 1 and Multi-State Input 1 as their feedback.
 2. **Silenced.** The management station sends DeviceCommunicationControl
    `disable-initiation` with the password: the I-Am heartbeat stops. The
    controller still answers ReadProperty, still obeys WriteProperty, and still
@@ -148,32 +105,101 @@ Python client in [`tests/`](tests/README.md)):
 3. **Resumed.** `enable` brings the heartbeat back. A `disable-initiation` for
    a **time duration** (1 minute, say) ends by itself: the heartbeat resumes
    when the minute is up, with no `enable` sent.
-4. **Failure Mode - a request it must refuse.** A wrong or missing password gets
+4. **When it fails - a request it must refuse.** A wrong or missing password gets
    Error `security` / `password-failure`; the deprecated plain `disable` gets
    Error `services` / `service-request-denied` (clause 16.1.1.3.1). Neither
    silences anything. Out-of-range writes get `value-out-of-range`; a write to
    an input gets `write-access-denied`.
-5. **Failure Mode - a disconnected actuator.** Analog Output 1 `Reliability`
+5. **When it fails - a disconnected actuator.** Analog Output 1 `Reliability`
    reads `no-output` and `Status_Flags` FAULT is TRUE; commands are still
    accepted, but the temperature does not move until the valve is reconnected.
 
-### The actuator Simulation
+### The actuator simulation
 
-The same as the C++ edition's, and so the same as the [B-SA example's](https://github.com/chipkin/BACnetProfileExample-B-SA-CPP):
-non-BACnet scaffolding, outside the BACnet Surface, in section 1b of
-[`main.ts`](main.ts) (`ActuatorSimulationTick()`, called beside
-`BACnetStack_Tick()`). Once a second the **heating valve** moves the temperature
-(Analog Input 1) up to 1.0 C toward the winning Analog Output 1 setpoint, the
-**relay's feedback contact** (Binary Input 1) takes the winning Binary Output 1
-command, and the **drive's speed** (Multi-State Input 1) takes the winning
-Multi-State Output 1 command. "Winning" is `ResolvedCommand()`, the same answer
-the stack gives for `Present_Value` (clause 19.2).
+This example has no valve, relay or drive, so it **simulates** them -
+scaffolding that is not BACnet code, in section 2 of [`main.ts`](main.ts)
+(`ActuatorSimulationTick()`, called beside `BACnetStack_Tick()`). Once a second
+the **heating valve** moves the temperature (Analog Input 1) up to 1.0 C toward
+the winning Analog Output 1 setpoint, the **relay's feedback contact** (Binary
+Input 1) takes the winning Binary Output 1 command, and the **drive's speed**
+(Multi-State Input 1) takes the winning Multi-State Output 1 command. "Winning"
+is `ResolvedCommand()`, the same answer the stack gives for `Present_Value`
+(clause 19.2).
 
 The **disconnected valve** is a test-only hook, not a feature: if the
 environment variable `CAS_EXAMPLE_TEST_ACTUATOR_FAULT_FILE` names a file, the
 valve actuator counts as disconnected for as long as that file exists. Nothing
-on the network can disconnect it. The I-Am heartbeat is **not** Simulation: it
+on the network can disconnect it. The I-Am heartbeat is **not** simulated: it
 is a real BACnet message, and the one this example initiates.
+
+### DeviceCommunicationControl (DM-DCC-B)
+
+`DeviceCommunicationControl` lets a management station tell a device to go quiet -
+useful to silence a misbehaving or noisy device during commissioning - and later
+to resume. The request carries:
+
+- an **enable/disable** choice,
+- an optional **time duration** (minutes) after which the device re-enables on its
+  own, and
+- an optional **password**.
+
+The CAS BACnet Stack runs the actual enable/disable state machine and the
+re-enable timer; this example's callback (`DeviceCommunicationControl` in
+section 5 of `main.ts`) just **checks the password** and logs what was asked.
+
+Concretely, the callback:
+
+1. Rejects a request for any device instance other than this one, naming
+   `optional-functionality-not-supported` on the wire.
+2. Checks the supplied password (a `Buffer` holding exactly the octets the
+   request carried) against the configured one (`g_dccPassword`, set with
+   `--dcc-password`, as UTF-8 octets) with `PasswordAccepted()`: **length first,
+   then bytes** - never as decoded strings, because a BACnet CharacterString may
+   legitimately contain an embedded NUL. A device with no configured password
+   (the shipped default) accepts any request. A mismatch is rejected with
+   `errorCode = ERROR_CODE_PASSWORD_FAILURE`, which the stack pairs with
+   `Error Class = SECURITY` (clause 16.1.1.3.1).
+3. On a correct (or absent) password, accepts and logs the requested action -
+   `enable`, the deprecated `disable`, or `disable-initiation` - and the
+   optional time duration.
+4. **Sets `errorCode` on every `false` return.** Unlike the `SetProperty*`
+   callbacks (which have a sensible `write-access-denied` fallback),
+   DeviceCommunicationControl has no sensible default: on `false`, the stack
+   answers `Error Class = SERVICES` only for
+   `optional-functionality-not-supported` and `service-request-denied`, and
+   turns any other code - including whatever an unset `errorCode` holds - into
+   `SECURITY` / `password-failure`. `main.ts` always names the error it means.
+
+> **Protocol_Revision >= 20 note:** the plain **`disable`** value (stop initiating
+> *and* responding) is **deprecated**. At Protocol_Revision 30 the stack rejects it
+> with `service-request-denied`, as 135-2024 clause 16.1.2 requires ("If the
+> request is valid and the 'Enable/Disable' parameter is the deprecated value
+> DISABLE, the request shall be ignored..."). The modern choice is
+> **`disable-initiation`**. So only `enable` and `disable-initiation` take
+> effect. The callback still logs what the client asked for on the deprecated
+> path, because the rejection happens in the stack after the callback returns.
+
+**What you can observe.** Clause 16.1.2 stops a device initiating messages
+*other than* I-Am and I-Have sent in answer to Who-Is and Who-Has - so
+`disable-initiation` is only visible on a device that initiates something. This
+one does: an unsolicited **I-Am heartbeat** every 5 s (`HeartbeatTick()`,
+section 6 of `main.ts`; I-Am is the service DM-DDB-B has the device initiate,
+so the device claims no extra BIBB for it). After a `disable-initiation` the
+heartbeat **stops** - the stack refuses to send it - while ReadProperty,
+WriteProperty and Who-Is are still answered. After an `enable`, or when the
+request's time duration runs out, it **resumes**. The example keeps no
+communication state of its own: it asks for a heartbeat every 5 s and the stack
+decides. A product would announce far less often (minutes, or not at all); 5 s
+keeps the demonstration watchable.
+
+The example ships with **no password** (accept any request). Start it with
+`--dcc-password <string>` to require one; a missing or wrong password is then
+rejected with `Error Class = SECURITY`, `Error Code = password-failure`. In your
+product, set the password from your own configuration.
+
+More: [DeviceCommunicationControl](https://bacnetstack.com/documentation/using-the-stack/device-communication-control/)
+and [DM-DCC-B](https://bacnetstack.com/documentation/bibbs/dm-dcc-b/) on
+bacnetstack.com.
 
 ## What this example supports
 
@@ -188,11 +214,11 @@ claims exactly one profile.
 
 | BIBB | Description | Supported |
 |------|-------------|:---------:|
-| DS-RP-B | Data Sharing - ReadProperty - B | ✅ |
-| DS-WP-B | Data Sharing - WriteProperty - B | ✅ |
-| DM-DCC-B | Device Management - DeviceCommunicationControl - B | ✅ |
-| DM-DDB-B | Device Management - Dynamic Device Binding - B | ✅ |
-| DM-DOB-B | Device Management - Dynamic Object Binding - B | ✅ |
+| [DS-RP-B](https://bacnetstack.com/documentation/bibbs/ds-rp-b/) | Data Sharing - ReadProperty - B | ✅ |
+| [DS-WP-B](https://bacnetstack.com/documentation/bibbs/ds-wp-b/) | Data Sharing - WriteProperty - B | ✅ |
+| [DM-DCC-B](https://bacnetstack.com/documentation/bibbs/dm-dcc-b/) | Device Management - DeviceCommunicationControl - B | ✅ |
+| [DM-DDB-B](https://bacnetstack.com/documentation/bibbs/dm-ddb-b/) | Device Management - Dynamic Device Binding - B | ✅ |
+| [DM-DOB-B](https://bacnetstack.com/documentation/bibbs/dm-dob-b/) | Device Management - Dynamic Object Binding - B | ✅ |
 
 ### Services (executed / B-side)
 
@@ -246,10 +272,11 @@ This is a **self-contained** project. It ships:
   Linux and macOS. `.npmrc` sets `bacnet_testtool=0`, so `npm install` builds the
   stack's **production** addon: the customer interface only, no test-tool
   exports.
-- `tests/` - the Wire Tests, and `wiretest/` - the series' shared Python
-  Wiretest Harness they are written against (vendored).
 - `docs/PICS.md` - the conformance statement.
 - `docs/objects.json` - the input to the objects-and-properties generator.
+- `TODO.md` - known gaps and what is not implemented on purpose.
+- `tests/` - the [Wire Tests](#wire-tests), and `wiretest/`, the shared Python
+  harness they are written against (vendored, like `common/`).
 - `submodules/cas-bacnet-stack/` - the **CAS BACnet Stack as a git submodule**
   (private; requires a license - see above), consumed as an npm workspace. Its
   sources compile into a native Node addon, so there is no separate library to
@@ -257,8 +284,8 @@ This is a **self-contained** project. It ships:
   (`submodules/cas-bacnet-stack/adapters/node/`); nothing of it is copied here.
 
 The stack binary - the addon `cas-bacnet-stack.node`, written to
-`submodules/cas-bacnet-stack/projects/npm/build/Release/` (the stack keeps its
-`binding.gyp` in `projects/npm/`) - is **never committed and never
+`submodules/cas-bacnet-stack/adapters/node/addon/build/Release/` (the stack keeps its
+`binding.gyp` in `adapters/node/addon/`) - is **never committed and never
 released**: `.gitignore` covers it, and a tagged release carries source only.
 Build it yourself from the submodule with `npm install`.
 
@@ -300,17 +327,24 @@ first - the install needs the stack submodule.
 
 > **The first `npm install` takes a few minutes** (about 3 on a 12-core Windows
 > machine): it compiles the entire CAS BACnet Stack into a native Node addon via
-> node-gyp. npm prints `Unknown project config "bacnet_testtool"` on every run -
-> that is npm noticing the `.npmrc` setting it hands on to the stack's build, not
-> an error. To confirm which addon you built:
-> `node -e "const s=require('@chipkin/cas-bacnet-stack');s.LoadBACnetFunctions();console.log(s.IsTestToolBuild())"`
-> prints `false` for the production build.
+> node-gyp. npm prints `Unknown project config "bacnet_testtool"` on every run;
+> it is harmless.
+
+More: [The Node.js package](https://bacnetstack.com/documentation/guides/nodejs-package/),
+[Building the examples](https://bacnetstack.com/documentation/getting-started/building-the-examples/)
+and [stack presets](https://bacnetstack.com/documentation/configuration/presets/)
+on bacnetstack.com. This example uses the Node package as `npm install` builds
+it, with the stack's default options. The `STACK_OPTION_PROFILE_B_ASC` preset
+belongs to the stack's CMake build, not to the Node package; it turns on the
+services this example uses (DeviceCommunicationControl on top of the core
+services), but not its object types (Analog, Binary and Multi-State Input and
+Output, Network Port).
 
 ## Run
 
 ```bash
 npm start                      # defaults: device 389003, UDP 47808
-npm start -- --port 47821      # non-default port (recommended while testing)
+npm start -- --port 47828      # non-default port (recommended while testing)
 npm start -- --deviceID 12345  # your own device instance
 npm start -- --deviceID 12345 --deviceName "Chipkin Example B-ASC Unit 2"  # and its own name
 npm start -- --dcc-password s3cret   # require a DeviceCommunicationControl password
@@ -352,6 +386,8 @@ firewall. To use a different port, pass `--port` (see below).
 | `--dcc-password <string>` | none | Require this password on DeviceCommunicationControl. Prints `FYI: DeviceCommunicationControl requires a password` at start-up (never the password). |
 | `--help`, `-h` | - | Show usage and exit. |
 | `--version` | - | Print the example, stack, and `common/` helper versions, then exit. |
+
+The C++ edition's `--xml` option (XML output) is not in this port.
 
 ### Interactive commands
 
@@ -408,8 +444,10 @@ For a property-by-property review against the conformance statement, see
 
 ## Wire Tests
 
-The checks above, automated: a Python BACnet client (the Peer) drives the running
-example over BACnet/IP from outside it. Python 3 standard library only. They are
+The **Wire Tests** are the checks above, automated: Python scripts that start the
+example and act as a BACnet client, talking to it over BACnet/IP (UDP) from
+outside, as a real controller and management station would. Python 3 standard
+library only. They are
 the C++ edition's Wire Tests, unchanged except that `--exe` takes a command line
 (`tests/launch.py`), so they prove the two editions behave the same.
 `configuration_test.py`'s `--help` check names the options this port reads (it
@@ -419,9 +457,9 @@ has no `--xml`).
 |---|---|
 | `discovery_test.py` | Who-Is, the Device's `Object_List`, then for every object its `Property_List` and a ReadProperty of every property it lists - every read comes back as a value. |
 | `configuration_test.py` | The Device's identity is configurable at start-up: with `--deviceID 389903 --deviceName "Chipkin Example B-ASC Unit 2"`, Who-Is, ReadProperty `Object_Name` and Who-Has by name all see the configured instance and name (and 389003 is gone); without them, the defaults; an empty or 256-byte name keeps the default with a warning, a 255-byte one is kept whole. `--help` lists exactly the options the example reads. |
-| `commanding_test.py` | Commands each output at two priorities; `Present_Value`, `Priority_Array` and `Current_Command_Priority` follow the winning command, and the feedback input follows it too (the B-SA Profile Function, which a B-ASC includes). |
-| `failure_modes_test.py` | A disconnected valve (`no-output`, FAULT, command accepted but not obeyed), out-of-range writes, a write to an input. |
-| `dcc_test.py` | **The B-ASC Profile Function.** With `--dcc-password`: the heartbeat runs; wrong / missing password and deprecated `disable` are refused and it keeps running; `disable-initiation` stops it while ReadProperty, WriteProperty and Who-Is are still answered; `enable` resumes it; a 1-minute `disable-initiation` ends by itself. About 2.5 minutes. |
+| `commanding_test.py` | Commands each output at two priorities; `Present_Value`, `Priority_Array` and `Current_Command_Priority` follow the winning command, and the feedback input follows it too (what a B-SA is for, which a B-ASC includes). |
+| `failure_modes_test.py` | **When it fails.** A disconnected valve (`no-output`, FAULT, command accepted but not obeyed), out-of-range writes, a write to an input. |
+| `dcc_test.py` | **What a B-ASC is for.** With `--dcc-password`: the heartbeat runs; wrong / missing password and deprecated `disable` are refused and it keeps running; `disable-initiation` stops it while ReadProperty, WriteProperty and Who-Is are still answered; `enable` resumes it; a 1-minute `disable-initiation` ends by itself. About 2.5 minutes. |
 
 The heartbeat is a subnet broadcast. On Linux/macOS `dcc_test.py` hears it on the
 wire; on Windows a second socket cannot share the example's port, so there it
@@ -430,7 +468,7 @@ checks both). Build (`npm install && npm run build`), then run them all:
 
 ```bash
 python3 tests/run_wire_tests.py                 # Linux/macOS: starts "node dist/main.js"
-python tests\run_wire_tests.py --port 47821     # Windows
+python tests\run_wire_tests.py --port 47828     # Windows
 ```
 
 It ends with `ALL WIRE TESTS PASSED` (exit 0), after about 4 minutes.
@@ -441,66 +479,66 @@ It ends with `ALL WIRE TESTS PASSED` (exit 0), after about 4 minutes.
 
 ## The BACnet profile example series
 
-<!-- PROFILE-TABLE:BEGIN (generated from cas-bacnet-stack-examples/docs/profile-table.md - do not edit here) -->
-There is one example repository per standardized device profile in ASHRAE 135-2024 Annex L. An example marked ⛔ is blocked: the stack cannot yet perform that profile's function through its customer interface, and the example's README says what it does today. Pick the profile your device claims, then the language you build in. "Ask" means the example hasn't been built yet for that language - [contact Chipkin](https://store.chipkin.com/contact-us) if you need one.
+<!-- PROFILE-TABLE:BEGIN (the same table is in every example repository: change them all together) -->
+There is one example repository per standardized device profile in ASHRAE 135-2024 Annex L. An example marked ⛔ is blocked: the stack cannot yet perform that profile's function through its public API, and the example's README says what it does today. Pick the profile your device claims, then the language you build in. "Ask" means the example hasn't been built yet for that language - [contact Chipkin](https://store.chipkin.com/contact-us) if you need one.
 
 ### Controllers (Annex L.4)
 
 | Profile | C++ | Node.js | C# | Rust | Python | Go |
 |---|---|---|---|---|---|---|
-| **B-SS** Smart Sensor | [B-SS-CPP](https://github.com/chipkin/BACnetProfileExample-B-SS-CPP) | [B-SS-Node](https://github.com/chipkin/BACnetProfileExample-B-SS-Node) | [B-SS-CS](https://github.com/chipkin/BACnetProfileExample-B-SS-CS) | [B-SS-Rust](https://github.com/chipkin/BACnetProfileExample-B-SS-Rust) | [B-SS-Python](https://github.com/chipkin/BACnetProfileExample-B-SS-Python) | [B-SS-Go](https://github.com/chipkin/BACnetProfileExample-B-SS-Go) |
-| **B-SA** Smart Actuator | [B-SA-CPP](https://github.com/chipkin/BACnetProfileExample-B-SA-CPP) | Ask | Ask | Ask | Ask | Ask |
-| **B-ASC** Application Specific Controller | [B-ASC-CPP](https://github.com/chipkin/BACnetProfileExample-B-ASC-CPP) | [B-ASC-Node](https://github.com/chipkin/BACnetProfileExample-B-ASC-Node) | Ask | Ask | Ask | Ask |
-| **B-AAC** Advanced Application Controller | [B-AAC-CPP](https://github.com/chipkin/BACnetProfileExample-B-AAC-CPP) | Ask | Ask | Ask | Ask | Ask |
-| **B-BC** Building Controller | [B-BC-CPP](https://github.com/chipkin/BACnetProfileExample-B-BC-CPP) | Ask | Ask | Ask | Ask | Ask |
+| [**B-SS**](https://bacnetstack.com/documentation/profiles/b-ss/) Smart Sensor | [B-SS-CPP](https://github.com/chipkin/BACnetProfileExample-B-SS-CPP) | [B-SS-Node](https://github.com/chipkin/BACnetProfileExample-B-SS-Node) | [B-SS-CS](https://github.com/chipkin/BACnetProfileExample-B-SS-CS) | [B-SS-Rust](https://github.com/chipkin/BACnetProfileExample-B-SS-Rust) | [B-SS-Python](https://github.com/chipkin/BACnetProfileExample-B-SS-Python) | [B-SS-Go](https://github.com/chipkin/BACnetProfileExample-B-SS-Go) |
+| [**B-SA**](https://bacnetstack.com/documentation/profiles/b-sa/) Smart Actuator | [B-SA-CPP](https://github.com/chipkin/BACnetProfileExample-B-SA-CPP) | Ask | Ask | Ask | Ask | Ask |
+| [**B-ASC**](https://bacnetstack.com/documentation/profiles/b-asc/) Application Specific Controller | [B-ASC-CPP](https://github.com/chipkin/BACnetProfileExample-B-ASC-CPP) | [B-ASC-Node](https://github.com/chipkin/BACnetProfileExample-B-ASC-Node) | Ask | Ask | Ask | Ask |
+| [**B-AAC**](https://bacnetstack.com/documentation/profiles/b-aac/) Advanced Application Controller | [B-AAC-CPP](https://github.com/chipkin/BACnetProfileExample-B-AAC-CPP) | Ask | Ask | Ask | Ask | Ask |
+| [**B-BC**](https://bacnetstack.com/documentation/profiles/b-bc/) Building Controller | [B-BC-CPP](https://github.com/chipkin/BACnetProfileExample-B-BC-CPP) | Ask | Ask | Ask | Ask | Ask |
 
 ### Life safety controllers (Annex L.5)
 
 | Profile | C++ | Node.js | C# | Rust | Python | Go |
 |---|---|---|---|---|---|---|
-| **B-LSC** Life Safety Controller | [B-LSC-CPP](https://github.com/chipkin/BACnetProfileExample-B-LSC-CPP) | Ask | Ask | Ask | Ask | Ask |
-| **B-ALSC** Advanced Life Safety Controller | [B-ALSC-CPP](https://github.com/chipkin/BACnetProfileExample-B-ALSC-CPP) | Ask | Ask | Ask | Ask | Ask |
+| [**B-LSC**](https://bacnetstack.com/documentation/profiles/b-lsc/) Life Safety Controller | [B-LSC-CPP](https://github.com/chipkin/BACnetProfileExample-B-LSC-CPP) | Ask | Ask | Ask | Ask | Ask |
+| [**B-ALSC**](https://bacnetstack.com/documentation/profiles/b-alsc/) Advanced Life Safety Controller | [B-ALSC-CPP](https://github.com/chipkin/BACnetProfileExample-B-ALSC-CPP) | Ask | Ask | Ask | Ask | Ask |
 
 ### Access control controllers (Annex L.6)
 
 | Profile | C++ | Node.js | C# | Rust | Python | Go |
 |---|---|---|---|---|---|---|
-| **B-ACC** Access Control Controller | [B-ACC-CPP](https://github.com/chipkin/BACnetProfileExample-B-ACC-CPP) ⛔ blocked on [stack #2150](https://github.com/chipkin/cas-bacnet-stack/issues/2150), [#2044](https://github.com/chipkin/cas-bacnet-stack/issues/2044) | Ask | Ask | Ask | Ask | Ask |
-| **B-AACC** Advanced Access Control Controller | [B-AACC-CPP](https://github.com/chipkin/BACnetProfileExample-B-AACC-CPP) ⛔ blocked on [stack #2150](https://github.com/chipkin/cas-bacnet-stack/issues/2150), [#2044](https://github.com/chipkin/cas-bacnet-stack/issues/2044) | Ask | Ask | Ask | Ask | Ask |
+| [**B-ACC**](https://bacnetstack.com/documentation/profiles/b-acc/) Access Control Controller | [B-ACC-CPP](https://github.com/chipkin/BACnetProfileExample-B-ACC-CPP) ⛔ blocked on stack #2150, #2044 | Ask | Ask | Ask | Ask | Ask |
+| [**B-AACC**](https://bacnetstack.com/documentation/profiles/b-aacc/) Advanced Access Control Controller | [B-AACC-CPP](https://github.com/chipkin/BACnetProfileExample-B-AACC-CPP) ⛔ blocked on stack #2150, #2044 | Ask | Ask | Ask | Ask | Ask |
 
 ### Lighting controllers (Annex L.11)
 
 | Profile | C++ | Node.js | C# | Rust | Python | Go |
 |---|---|---|---|---|---|---|
-| **B-LD** Lighting Device | [B-LD-CPP](https://github.com/chipkin/BACnetProfileExample-B-LD-CPP) | Ask | Ask | Ask | Ask | Ask |
-| **B-LS** Lighting Supervisor | [B-LS-CPP](https://github.com/chipkin/BACnetProfileExample-B-LS-CPP) | Ask | Ask | Ask | Ask | Ask |
+| [**B-LD**](https://bacnetstack.com/documentation/profiles/b-ld/) Lighting Device | [B-LD-CPP](https://github.com/chipkin/BACnetProfileExample-B-LD-CPP) | Ask | Ask | Ask | Ask | Ask |
+| [**B-LS**](https://bacnetstack.com/documentation/profiles/b-ls/) Lighting Supervisor | [B-LS-CPP](https://github.com/chipkin/BACnetProfileExample-B-LS-CPP) | Ask | Ask | Ask | Ask | Ask |
 
 ### Elevator controllers (Annex L.13)
 
 | Profile | C++ | Node.js | C# | Rust | Python | Go |
 |---|---|---|---|---|---|---|
-| **B-EM** Elevator Monitor | [B-EM-CPP](https://github.com/chipkin/BACnetProfileExample-B-EM-CPP) | Ask | Ask | Ask | Ask | Ask |
-| **B-EC** Elevator Controller | [B-EC-CPP](https://github.com/chipkin/BACnetProfileExample-B-EC-CPP) | Ask | Ask | Ask | Ask | Ask |
-| **B-AEC** Advanced Elevator Controller | [B-AEC-CPP](https://github.com/chipkin/BACnetProfileExample-B-AEC-CPP) | Ask | Ask | Ask | Ask | Ask |
+| [**B-EM**](https://bacnetstack.com/documentation/profiles/b-em/) Elevator Monitor | [B-EM-CPP](https://github.com/chipkin/BACnetProfileExample-B-EM-CPP) | Ask | Ask | Ask | Ask | Ask |
+| [**B-EC**](https://bacnetstack.com/documentation/profiles/b-ec/) Elevator Controller | [B-EC-CPP](https://github.com/chipkin/BACnetProfileExample-B-EC-CPP) | Ask | Ask | Ask | Ask | Ask |
+| [**B-AEC**](https://bacnetstack.com/documentation/profiles/b-aec/) Advanced Elevator Controller | [B-AEC-CPP](https://github.com/chipkin/BACnetProfileExample-B-AEC-CPP) | Ask | Ask | Ask | Ask | Ask |
 
 ### Authentication and authorization (Annex L.14)
 
 | Profile | C++ | Node.js | C# | Rust | Python | Go |
 |---|---|---|---|---|---|---|
-| **B-AS** Authorization Server | [B-AS-CPP](https://github.com/chipkin/BACnetProfileExample-B-AS-CPP) ⛔ blocked on [stack #2043](https://github.com/chipkin/cas-bacnet-stack/issues/2043) | Ask | Ask | Ask | Ask | Ask |
+| [**B-AS**](https://bacnetstack.com/documentation/profiles/b-as/) Authorization Server | [B-AS-CPP](https://github.com/chipkin/BACnetProfileExample-B-AS-CPP) ⛔ blocked on stack #2043 | Ask | Ask | Ask | Ask | Ask |
 
 ### Miscellaneous (Annex L.7, combinable with any one family)
 
 | Profile | C++ | Node.js | C# | Rust | Python | Go |
 |---|---|---|---|---|---|---|
-| **B-BBMD** Broadcast Management Device | [B-BBMD-CPP](https://github.com/chipkin/BACnetProfileExample-B-BBMD-CPP) | Ask | Ask | Ask | Ask | Ask |
-| **B-ACDC** Access Control Door Controller | [B-ACDC-CPP](https://github.com/chipkin/BACnetProfileExample-B-ACDC-CPP) | Ask | Ask | Ask | Ask | Ask |
-| **B-ACCR** Access Control Credential Reader | [B-ACCR-CPP](https://github.com/chipkin/BACnetProfileExample-B-ACCR-CPP) ⛔ blocked on [stack #3934](https://github.com/chipkin/cas-bacnet-stack/issues/3934) | Ask | Ask | Ask | Ask | Ask |
-| **B-RTR** Router | [B-RTR-CPP](https://github.com/chipkin/BACnetProfileExample-B-RTR-CPP) | Ask | Ask | Ask | Ask | Ask |
-| **B-GW** Gateway | [B-GW-CPP](https://github.com/chipkin/BACnetProfileExample-B-GW-CPP) | Ask | Ask | Ask | Ask | Ask |
-| **B-DAP** Device Address Proxy | [B-DAP-CPP](https://github.com/chipkin/BACnetProfileExample-B-DAP-CPP) ⛔ blocked on [stack #2032](https://github.com/chipkin/cas-bacnet-stack/issues/2032) | Ask | Ask | Ask | Ask | Ask |
-| **B-SCHUB** BACnet/SC Hub | [B-SCHUB-CPP](https://github.com/chipkin/BACnetProfileExample-B-SCHUB-CPP) | Ask | Ask | Ask | Ask | Ask |
-| **B-GENERAL** General device (Annex L.8) | *(satisfied by every example above)* | — | — | — | — | — |
+| [**B-BBMD**](https://bacnetstack.com/documentation/profiles/b-bbmd/) Broadcast Management Device | [B-BBMD-CPP](https://github.com/chipkin/BACnetProfileExample-B-BBMD-CPP) | Ask | Ask | Ask | Ask | Ask |
+| [**B-ACDC**](https://bacnetstack.com/documentation/profiles/b-acdc/) Access Control Door Controller | [B-ACDC-CPP](https://github.com/chipkin/BACnetProfileExample-B-ACDC-CPP) | Ask | Ask | Ask | Ask | Ask |
+| [**B-ACCR**](https://bacnetstack.com/documentation/profiles/b-accr/) Access Control Credential Reader | [B-ACCR-CPP](https://github.com/chipkin/BACnetProfileExample-B-ACCR-CPP) ⛔ blocked on stack #3934 | Ask | Ask | Ask | Ask | Ask |
+| [**B-RTR**](https://bacnetstack.com/documentation/profiles/b-rtr/) Router | [B-RTR-CPP](https://github.com/chipkin/BACnetProfileExample-B-RTR-CPP) | Ask | Ask | Ask | Ask | Ask |
+| [**B-GW**](https://bacnetstack.com/documentation/profiles/b-gw/) Gateway | [B-GW-CPP](https://github.com/chipkin/BACnetProfileExample-B-GW-CPP) | Ask | Ask | Ask | Ask | Ask |
+| [**B-DAP**](https://bacnetstack.com/documentation/profiles/b-dap/) Device Address Proxy | [B-DAP-CPP](https://github.com/chipkin/BACnetProfileExample-B-DAP-CPP) ⛔ blocked on stack #2032 | Ask | Ask | Ask | Ask | Ask |
+| [**B-SCHUB**](https://bacnetstack.com/documentation/profiles/b-schub/) BACnet/SC Hub | [B-SCHUB-CPP](https://github.com/chipkin/BACnetProfileExample-B-SCHUB-CPP) | Ask | Ask | Ask | Ask | Ask |
+| [**B-GENERAL**](https://bacnetstack.com/documentation/profiles/b-general/) General device (Annex L.8) | *(satisfied by every example above)* | — | — | — | — | — |
 
 ### Operator interfaces and workstations (Annex L.1–L.3, L.9–L.10, L.12)
 
@@ -508,25 +546,25 @@ Client-side profiles.
 
 | Profile | C++ | Node.js | C# | Rust | Python | Go |
 |---|---|---|---|---|---|---|
-| **B-OD** Operator Display | [B-OD-CPP](https://github.com/chipkin/BACnetProfileExample-B-OD-CPP) | Ask | Ask | Ask | Ask | Ask |
-| **B-OWS** Operator Workstation | planned | — | — | — | — | — |
-| **B-AWS** Advanced Operator Workstation | planned | — | — | — | — | — |
-| **B-XAWS** Extended Advanced Operator Workstation | planned | — | — | — | — | — |
-| **B-LSAP** Life Safety Annunciator Panel | planned | — | — | — | — | — |
-| **B-LSWS** Life Safety Workstation | planned | — | — | — | — | — |
-| **B-ALSWS** Advanced Life Safety Workstation | planned | — | — | — | — | — |
-| **B-ACSD** Access Control Security Display | planned | — | — | — | — | — |
-| **B-ACWS** Access Control Workstation | planned | — | — | — | — | — |
-| **B-AACWS** Advanced Access Control Workstation | planned | — | — | — | — | — |
-| **B-LOD** Lighting Operator Display | planned | — | — | — | — | — |
-| **B-ALWS** Advanced Lighting Workstation | planned | — | — | — | — | — |
-| **B-LCS** Lighting Control Station | planned | — | — | — | — | — |
-| **B-ALCS** Advanced Lighting Control Station | planned | — | — | — | — | — |
-| **B-ED** Elevator Display | planned | — | — | — | — | — |
-| **B-EWS** Elevator Workstation | planned | — | — | — | — | — |
-| **B-AEWS** Advanced Elevator Workstation | planned | — | — | — | — | — |
+| [**B-OD**](https://bacnetstack.com/documentation/profiles/b-od/) Operator Display | [B-OD-CPP](https://github.com/chipkin/BACnetProfileExample-B-OD-CPP) | Ask | Ask | Ask | Ask | Ask |
+| [**B-OWS**](https://bacnetstack.com/documentation/profiles/b-ows/) Operator Workstation | planned | — | — | — | — | — |
+| [**B-AWS**](https://bacnetstack.com/documentation/profiles/b-aws/) Advanced Operator Workstation | planned | — | — | — | — | — |
+| [**B-XAWS**](https://bacnetstack.com/documentation/profiles/b-xaws/) Extended Advanced Operator Workstation | planned | — | — | — | — | — |
+| [**B-LSAP**](https://bacnetstack.com/documentation/profiles/b-lsap/) Life Safety Annunciator Panel | planned | — | — | — | — | — |
+| [**B-LSWS**](https://bacnetstack.com/documentation/profiles/b-lsws/) Life Safety Workstation | planned | — | — | — | — | — |
+| [**B-ALSWS**](https://bacnetstack.com/documentation/profiles/b-alsws/) Advanced Life Safety Workstation | planned | — | — | — | — | — |
+| [**B-ACSD**](https://bacnetstack.com/documentation/profiles/b-acsd/) Access Control Security Display | planned | — | — | — | — | — |
+| [**B-ACWS**](https://bacnetstack.com/documentation/profiles/b-acws/) Access Control Workstation | planned | — | — | — | — | — |
+| [**B-AACWS**](https://bacnetstack.com/documentation/profiles/b-aacws/) Advanced Access Control Workstation | planned | — | — | — | — | — |
+| [**B-LOD**](https://bacnetstack.com/documentation/profiles/b-lod/) Lighting Operator Display | planned | — | — | — | — | — |
+| [**B-ALWS**](https://bacnetstack.com/documentation/profiles/b-alws/) Advanced Lighting Workstation | planned | — | — | — | — | — |
+| [**B-LCS**](https://bacnetstack.com/documentation/profiles/b-lcs/) Lighting Control Station | planned | — | — | — | — | — |
+| [**B-ALCS**](https://bacnetstack.com/documentation/profiles/b-alcs/) Advanced Lighting Control Station | planned | — | — | — | — | — |
+| [**B-ED**](https://bacnetstack.com/documentation/profiles/b-ed/) Elevator Display | planned | — | — | — | — | — |
+| [**B-EWS**](https://bacnetstack.com/documentation/profiles/b-ews/) Elevator Workstation | planned | — | — | — | — | — |
+| [**B-AEWS**](https://bacnetstack.com/documentation/profiles/b-aews/) Advanced Elevator Workstation | planned | — | — | — | — | — |
 
-⛔ = Blocked Example (blocked on the named stack gap). "Ask" = not yet built for that language; contact Chipkin if you need it. Profile definitions: ANSI/ASHRAE 135-2024 Annex L. BIBB definitions: Annex K. Get the stack: <https://store.chipkin.com/services/stacks/bacnet-stack>.
+⛔ = Blocked Example (blocked on the named stack gap). "Ask" = not yet built for that language; contact Chipkin if you need it. Profile definitions: ANSI/ASHRAE 135-2024 Annex L, and each profile's page on <https://bacnetstack.com/profiles/>. BIBB definitions: Annex K. Get the stack: <https://store.chipkin.com/services/stacks/bacnet-stack>.
 <!-- PROFILE-TABLE:END -->
 
 ## References
@@ -535,13 +573,14 @@ Client-side profiles.
   (Clause 12), services (Clause 16 - DeviceCommunicationControl is 16.1),
   BACnet/IP (Annex J), device profiles (Annex L). Purchase / preview via the
   [ASHRAE store](https://www.ashrae.org/technical-resources/standards-and-guidelines).
-- **What is BACnet?** - Chipkin's introduction:
-  <https://docs.chipkin.com/protocols/bacnet/>.
-- **CAS BACnet Stack** - product page and documentation:
+- **What is BACnet?** - the BACnet primer:
+  <https://bacnetstack.com/documentation/getting-started/bacnet-primer/>.
+- **CAS BACnet Stack documentation** - <https://bacnetstack.com/documentation/>.
+- **CAS BACnet Stack** - product page:
   <https://store.chipkin.com/services/stacks/bacnet-stack>.
 - **CAS BACnet Explorer** - client for testing this device:
   <https://store.chipkin.com/products/tools/cas-bacnet-explorer>.
 - **Shared helper used by this example** - [`common/README.md`](common/README.md).
 
 See also [TUTORIAL.md](TUTORIAL.md), [docs/PICS.md](docs/PICS.md),
-[CHANGELOG.md](CHANGELOG.md), and [AGENTS.md](AGENTS.md).
+[CHANGELOG.md](CHANGELOG.md) and [TODO.md](TODO.md) (known gaps).

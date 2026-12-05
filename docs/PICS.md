@@ -94,8 +94,8 @@ are supported (K.5.6), as are indefinite ones.
 Segmentation is **supported in both directions**
 (`Segmentation_Supported` = `segmented-both`), by the stack: at `6.x` @
 `1e7dffe2b` the customer build - here the Node addon's production build
-(`bacnet_testtool=0`) - compiles `STACK_OPTION_SEGMENTATION` in (stack
-#2992), and this example keeps the stack's defaults - `Max_Segments_Accepted`
+(`bacnet_testtool=0`) - compiles `STACK_OPTION_SEGMENTATION` in,
+and this example keeps the stack's defaults - `Max_Segments_Accepted`
 16 and `APDU_Segment_Timeout` 5000 ms. Table 12-13 footnote 1: "These
 properties are required if, and shall be present only if, segmentation of any
 kind is supported" - they are not rows in section 11 because its generator lists
