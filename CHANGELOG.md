@@ -47,6 +47,8 @@ and this project adheres to
   about the BTL run are gone.
 - CI: the checkout no longer leaves the access token in `.git/config`
   (`persist-credentials: false`).
+- docs/PICS.md gives Firmware Revision 6.1.2.0, the stack this example is built
+  on.
 
 ### Fixed
 
@@ -60,6 +62,13 @@ and this project adheres to
   `success(84)` on the wire; it is answered `security` / `password-failure`.
 - README and AGENTS.md: the stack addon is built in the submodule's
   `adapters/node/addon/build/Release/`, not `projects/npm/build/Release/`.
+- **The VeriBACnet project matches this build again**, so its 7.1.1 and 7.1.3
+  pass (they failed). The device snapshot is re-captured; the EPICS and IUT
+  description give Firmware_Revision 6.1.2.0 (they had 6.0.23.0), and the EPICS
+  lists the Network Port's BBMD_Accept_FD_Registrations,
+  BBMD_Broadcast_Distribution_Table and BBMD_Foreign_Device_Table, which stack
+  6.1.2 lists on every BACnet/IP port it can make a BBMD (Table 12-71.3,
+  footnote 4).
 
 ## [1.2.1] - 2026-11-02
 
