@@ -8,6 +8,8 @@ and this project adheres to
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-09
+
 ### Changed
 
 - Updated to CAS BACnet Stack 6.x `343774c8` (6.3.0, 2026-12-09). The PICS
