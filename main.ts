@@ -13,7 +13,7 @@
 // intended for use in a specific application and supports limited
 // programmability." (ANSI/ASHRAE 135-2024, Annex L.4.3). What it adds to a B-SA
 // is one Device and Network Management line of that clause: "Ability to respond
-// to communication control messages". Its Profile Function: a controller that
+// to communication control messages". What a B-ASC is for: a controller that
 // is commanded like a B-SA, and that a management station can silence and
 // un-silence. The BIBBs:
 //
@@ -26,18 +26,18 @@
 // plus discovery (Who-Is/I-Am, Who-Has/I-Have). It does NOT require COV, alarms,
 // scheduling, or trending, so this example leaves those off.
 //
-// This is the Node.js edition of BACnetProfileExample-B-ASC-CPP - same objects,
-// same names, same section layout, same function names - so you can diff the
-// two side by side, and a client cannot tell them apart on the wire. The
-// systematic differences are the language's: out-parameters arrive as Buffers
-// (value.writeFloatLE(...) instead of *value = ...), and the main loop is a
-// timer instead of a while().
+// This is the Node.js edition of BACnetProfileExample-B-ASC-CPP: same objects,
+// same names, same section layout and function names. It calls the CAS BACnet
+// Stack through the stack's npm package, @chipkin/cas-bacnet-stack, a native
+// Node addon. Each callback's out-parameters arrive as Buffers you write into
+// (value.writeFloatLE(...)), and BACnetStack_Tick() runs from the event loop
+// (section 7, "Run the stack").
 //
 // SOMETHING TO SILENCE. "Disable initiation" only means something if the device
 // initiates. Answering Who-Is is not initiating (cl. 16.1.2 exempts it), so this
 // example announces itself with an unsolicited I-Am every HEARTBEAT_SECONDS
-// (section 2d) - I-Am is the one service DM-DDB-B has the device initiate, so the
-// BACnet Surface does not grow. While a DeviceCommunicationControl
+// (section 6) - I-Am is the one service DM-DDB-B has the device initiate, so the
+// device claims no extra BIBB for it. While a DeviceCommunicationControl
 // DISABLE_INITIATION is in force the stack refuses to send it; the heartbeat
 // stops, and resumes on ENABLE or when the time duration runs out.
 //
@@ -56,13 +56,13 @@
 //     Multi-State Output 1     "Indigo"      (speed 1..3; WRITABLE, commandable)
 //     Network Port 1           "Vermilion"   (the BACnet/IP port - required)
 //
-// SIMULATION. As in B-SA, section 1b is an actuator Simulation that stands in for
-// the equipment: a heating valve moves the temperature toward the winning Analog
-// Output 1 command, a relay follows Binary Output 1, a drive follows Multi-State
-// Output 1, and each reports back through its input. It is NOT part of the
-// BACnet Surface. Its Failure Mode is a disconnected valve actuator (Analog
-// Output 1 Reliability NO_OUTPUT, Status_Flags FAULT), reachable only through a
-// test-only hook (ACTUATOR_FAULT_FILE_VARIABLE).
+// THE ACTUATOR SIMULATION. Section 2 is a simulation that stands in for the
+// equipment: a heating valve moves the temperature toward the winning
+// Analog Output 1 command, a relay follows Binary Output 1, a drive follows
+// Multi-State Output 1, and each reports back through its input. It is not
+// BACnet code. It can fail: a disconnected valve actuator (Analog Output 1
+// Reliability NO_OUTPUT, Status_Flags FAULT), reachable only through a test-only
+// hook (ACTUATOR_FAULT_FILE_VARIABLE).
 //
 // Output objects are COMMANDABLE: their Present_Value is driven by a 16-slot
 // BACnet Priority_Array. A WriteProperty(Present_Value, value, priority) sets a
@@ -139,7 +139,6 @@ import {
     OBJECT_TYPE_MULTI_STATE_OUTPUT,
     OBJECT_TYPE_NETWORK_PORT,
     POLARITY_NORMAL,
-    PROPERTY_IDENTIFIER_APDU_LENGTH,
     PROPERTY_IDENTIFIER_APPLICATION_SOFTWARE_VERSION,
     PROPERTY_IDENTIFIER_BACNET_IP_MODE,
     PROPERTY_IDENTIFIER_BACNET_IP_UDP_PORT,
@@ -187,10 +186,10 @@ import {
 import { SimpleUDP } from "./common/SimpleUDP";
 
 // -----------------------------------------------------------------------------
-// 1. Example + device configuration
+// 1. Configuration: the device's identity, its objects and their values
 // -----------------------------------------------------------------------------
 const APP_NAME = "BACnet B-ASC (Application Specific Controller) Example - Node";
-const APP_VERSION = "1.2.1";
+const APP_VERSION = "1.3.0\";
 
 // The device instance. BACnet requires this to be configurable, so it defaults
 // to 389003 and can be overridden on the command line with --deviceID.
@@ -205,6 +204,8 @@ let g_deviceInstance = 389003;
 //
 // This block is the ship checklist. Every constant below has a note saying what
 // to change it to; nothing here is safe to leave at its example value.
+// The full checklist for a new device:
+//   https://bacnetstack.com/documentation/getting-started/new-device-checklist/
 // -----------------------------------------------------------------------------
 
 // Your BACnet Vendor Identifier. 389 = Chipkin Automation Systems; change this
@@ -213,17 +214,14 @@ let g_deviceInstance = 389003;
 // Update VENDOR_NAME below to match.
 const VENDOR_IDENTIFIER = 389;
 
-// The Device object's Object_Name - the DEFAULT one.
-//
-// THIS IS THE ONE THAT WILL BITE YOU. Object_Name must be unique across the
-// whole BACnet internetwork (cl. 12.1.1.4), so it must be per-unit configurable,
-// exactly like the instance. This example takes it at start-up with
-// --deviceName <text> (common/ ParseDeviceNameArg, read into g_deviceName in
-// main()); DEVICE_NAME is only what a unit announces when nobody configured it.
-// Ship two units without --deviceName and BOTH announce the same Object_Name - a
-// spec violation, and a hard BTL failure. In your product, configure the name
-// per unit (a serial number, DIP switches, a config file, or this argument) and
-// change the default below to something that says "not configured yet".
+// The Device object's Object_Name - the DEFAULT one. Object_Name must be unique
+// across the whole BACnet internetwork (cl. 12.1.1.4), so, like the instance, it
+// must be configurable per unit. This example takes it at start-up with
+// --deviceName <text>; DEVICE_NAME is only what a unit announces when nobody
+// configured it, and two such units would share a name, which the standard
+// forbids. In your product, configure the name per unit (a serial number, DIP
+// switches, a config file, or this argument) and change the default below to
+// something that says "not configured yet".
 const DEVICE_NAME = "Chipkin Example B-ASC";
 let g_deviceName = DEVICE_NAME; // --deviceName, or the default
 
@@ -235,38 +233,23 @@ const DEVICE_DESCRIPTION =
     "WriteProperty, and DeviceCommunicationControl with read-only sensor inputs " +
     "and commandable outputs.";
 
-// Device identity strings (read by clients, and used to populate I-Am).
-//   VENDOR_NAME - your company name; it must match VENDOR_IDENTIFIER above.
-//   MODEL_NAME  - your model designation. This is what a building operator reads
-//                 to identify your device in a discovery tool.
+// VENDOR_NAME must match VENDOR_IDENTIFIER; MODEL_NAME is what an operator reads
+// to identify your device. Application_Software_Version serves APP_VERSION, and
+// Firmware_Revision serves the stack's version (g_firmwareRevision, set in main()).
 const VENDOR_NAME = "Chipkin Automation Systems";
 const MODEL_NAME = "CAS BACnet Stack Example - B-ASC";
 
 // DeviceCommunicationControl password. A management station may include a password
-// with a DeviceCommunicationControl (or ReinitializeDevice) request; the device
-// accepts the command only if it matches. Empty = accept any request (no password
-// required). The default is empty; `--dcc-password <string>` sets it at start-up
-// (main() below), so the password Failure Mode can be shown without a code
-// change. In your product, set it from your own configuration - and remember it
-// crosses the wire in PLAINTEXT: it is a guard against accidents, not a security
-// boundary. See the DeviceCommunicationControl callback below for the compare.
+// with a DeviceCommunicationControl request; the device accepts the command only if
+// it matches. Empty = accept any request (no password required). The default is
+// empty; `--dcc-password <string>` sets it at start-up (main() below). It crosses
+// the wire in PLAINTEXT - a guard against accidents, not a security boundary. In
+// your product, set it from your own configuration. PasswordAccepted() in
+// section 5 does the compare.
 const DEFAULT_DCC_PASSWORD = ""; // "" = no password required
 let g_dccPassword = DEFAULT_DCC_PASSWORD;
 
-// Application_Software_Version (12) is just APP_VERSION - one source of truth,
-// so it can never drift from what --version/the startup banner prints.
-//
-// Firmware_Revision (44) is meant to name the underlying platform/stack, not
-// this example's own version - built at start-up from the CAS BACnet Stack's own
-// BACnetStack_GetAPIMajorVersion()/etc. (the same 4 calls
-// common/CASExampleHelper.ts's PrintVersion() uses for the startup banner's
-// "CAS BACnet Stack version: X.Y.Z.W" line), so it can never go stale either -
-// see main(), where it is filled in right after LoadBACnetFunctions() succeeds.
 let g_firmwareRevision = "";
-
-// The device instance above (g_deviceInstance, default 389003, --deviceID
-// overrides) must also be unique on the internetwork; BACnet requires it to be
-// configurable, so keep the --deviceID override rather than hard-coding it.
 
 // The sensor objects (all instance 1) and their colour names.
 const ANALOG_INPUT_INSTANCE = 1; //       "Bronze"
@@ -277,7 +260,6 @@ const MULTI_STATE_INPUT_NUMBER_OF_STATES = 3;
 // The Network Port object - every BACnet device must have one. It represents
 // the BACnet/IP port this device communicates on.
 const NETWORK_PORT_INSTANCE = 1; //       "Vermilion"
-const MAX_APDU_LENGTH = 1476; //          BACnet/IP APDU length
 
 // BACnet/IP addressing the Network Port reports. The IP address and subnet mask
 // are filled in at start-up from the host's primary interface; the gateway is
@@ -289,17 +271,16 @@ const g_ipDefaultGateway: number[] = [0, 0, 0, 0];
 let g_bacnetIpUdpPort = 47808;
 
 // The input objects' live values - the actuators' feedback. The Get callbacks
-// only ever hand these back; the Simulation (section 1b) is the only thing that
+// only ever hand these back; the simulation (section 2) is the only thing that
 // changes them. On a real device your feedback sampling updates them instead.
 // Analog Input 1 is a REAL (32-bit float) on the wire; Math.fround keeps this
-// number a float32 too, so its arithmetic matches the C++ edition's float.
+// number a float32 too, so the simulation steps it in float32 arithmetic.
 let g_analogInput1Value = Math.fround(21.5); // degrees Celsius
 let g_binaryInput1Value = 0; //                 0 = inactive, 1 = active
 let g_multiStateInput1Value = 1; //             1..MULTI_STATE_INPUT_NUMBER_OF_STATES
 
-// The commandable OUTPUT objects (all instance 1) and their colour names. These
-// are inherited verbatim from B-SA, which defines this pattern for the series:
-// clients drive them with WriteProperty (DS-WP-B).
+// The commandable OUTPUT objects (all instance 1) and their colour names.
+// Clients drive them with WriteProperty (DS-WP-B).
 const ANALOG_OUTPUT_INSTANCE = 1; //        "Chartreuse"
 const BINARY_OUTPUT_INSTANCE = 1; //        "Fuchsia"
 const MULTI_STATE_OUTPUT_INSTANCE = 1; //   "Indigo"
@@ -309,8 +290,8 @@ const BACNET_PRIORITY_ARRAY_SIZE = 16;
 // A BACnet commandable value: a 16-slot Priority_Array plus a Relinquish_Default.
 // Each slot is either null (relinquished) or holds a commanded value. The
 // resolved value (ResolvedCommand() below - the same answer the stack gives for
-// Present_Value) is what drives the output; here that is the Simulation in
-// section 1b. The values are kept as numbers and converted per object type
+// Present_Value) is what drives the output; here that is the simulation in
+// section 2. The values are kept as numbers and converted per object type
 // (REAL for AO, 0/1 for BO, state number for MSO).
 interface Commandable {
     isSet: boolean[]; //        is slot i (1..16) commanded?
@@ -418,7 +399,8 @@ const RELIABILITY_NO_OUTPUT = 6;
 let g_analogOutput1Reliability = RELIABILITY_NO_FAULT_DETECTED;
 
 // -----------------------------------------------------------------------------
-// 1b. The actuator Simulation (NOT part of the BACnet Surface)
+// 2. The actuator simulation: moves the inputs after the winning commands once a
+//    second (not BACnet code)
 //
 // Stands in for the equipment the outputs drive. Once a second:
 //   - the heating valve (Analog Output 1) moves the temperature (Analog Input 1)
@@ -448,7 +430,8 @@ function ValveActuatorDisconnected(): boolean {
     return g_actuatorFaultFile !== "" && fs.existsSync(g_actuatorFaultFile);
 }
 
-// A monotonic clock (like the C++ steady_clock), started on the first tick.
+// A monotonic clock (not changed by setting the system time), started on the
+// first tick.
 let g_simulationStarted: number | null = null;
 let g_simulationLastSecond = 0;
 
@@ -484,70 +467,27 @@ function ActuatorSimulationTick(): void {
 }
 
 // -----------------------------------------------------------------------------
-// 2. Property "get" callbacks
+// 3. Property Get callbacks: answer a client's ReadProperty
+//    https://bacnetstack.com/documentation/using-the-stack/serving-property-values/
 //
-// The stack calls these when a client reads a property. For each data type the
-// stack uses a separate callback. We return true (and fill the value Buffer)
-// when we recognise the (object, property) pair, and false otherwise.
+// The stack calls these when a client reads a property, one callback per data
+// type. Return true (and fill the value Buffer) for an (object, property) pair
+// you serve, and false for anything else.
 //
-// THE errorCode OUT-PARAMETER. Every Get callback ends with an errorCode Buffer
-// (4 bytes, uint32 little-endian). The stack PRESETS it to success (84) before
-// the call, and reads it only if you return false. That gives a declining
-// callback two distinct meanings:
+// A false return is not always an error on the wire. The stack answers an error
+// only for the few properties it will not invent (Present_Value,
+// Number_Of_States, Relinquish_Default, Local_Date, Local_Time). For any other
+// property it substitutes a default: Object_Name "Object <type>,<instance>",
+// Units no-units, otherwise a zero value. Required Device properties such as
+// Max_APDU_Length_Accepted are answered that way, so do not end a callback with
+// an error. The last argument, errorCode (a 4-byte Buffer), is read only when
+// you return false: set it only where this device knows the read is wrong
+// (here, only State_Text with an index past the end).
 //
-//   1. return false and LEAVE errorCode ALONE  -> "I have no opinion on this
-//      property." The stack falls back to its own handling (see below).
-//   2. return false and SET errorCode          -> "This read fails, with THIS
-//      BACnet error." The client gets exactly that Error-PDU.
-//
-// Option 2 is new (CAS BACnet Stack issue #974); before it, a Get callback had
-// no way to name an error at all. Do not reach for it reflexively - option 1 is
-// still the right answer most of the time, for the reason in the next paragraph.
-//
-// WHAT false-WITHOUT-AN-ERROR-CODE ACTUALLY DOES - the most important paragraph
-// in this file, and the opposite of what most people assume. It does NOT
-// reliably produce a BACnet error. The stack errors only for the handful of
-// properties it refuses to invent: Present_Value, Number_Of_States,
-// Relinquish_Default, Local_Date, Local_Time, and a Network Port's APDU_Length
-// (declining one of those reads back as Error: read-access-denied).
-// For EVERYTHING ELSE, a false return means the stack SILENTLY SUBSTITUTES a
-// default:
-//     Object_Name -> the literal string "undefined"
-//     Units       -> no-units (95)
-//     otherwise   -> a datatype zero-value
-//
-// AND THAT FALLBACK IS LOAD-BEARING, WHICH IS WHY WE DO NOT "FIX" IT HERE.
-// It is tempting to end every callback with errorCode = unknown-property so
-// nothing is ever silently invented. That breaks the device. The stack relies on
-// the decline-and-fabricate path to answer required properties the application
-// is not expected to serve - the Device's Max_APDU_Length_Accepted, APDU_Timeout
-// and Number_Of_APDU_Retries among them. Name an error on the catch-all return
-// and those required properties start failing instead of answering.
-// So: set errorCode ONLY where THIS device knows the read is wrong. There is
-// exactly one such case below (State_Text with an out-of-range array index); the
-// catch-all `return false` at the end of each callback deliberately leaves
-// errorCode alone.
-//
-// ADDING AN OBJECT? READ THIS FIRST.
-// The consequence is the opposite of reassuring. These callbacks are not
-// uniformly strict:
-//   - GetPropertyReal / GetPropertyEnumerated / GetPropertyUnsignedInteger match
-//     on object type AND INSTANCE (directly, or via GetCommandable(), which
-//     looks up the exact type+instance pair). A new instance falls through every
-//     one of those checks.
-//   - GetPropertyBool serves Out_Of_Service on object TYPE ONLY, so a new
-//     instance of an existing type gets Out_Of_Service for free.
-// So a half-added object does NOT fail loudly. Its Present_Value errors (that
-// one is in the list above) - but its Object_Name reads back as "undefined" and
-// its Units as no-units, with no error at all. Add two objects that way and BOTH
-// report Object_Name "undefined": duplicate object names within one device, which
-// is a spec violation and a hard BTL failure, and which every scan tool will show
-// you as a healthy object. The device looks fine and is non-conformant.
-//
-// So: when you add an instance, walk EVERY callback below, then read back every
-// required property of the new object and DIFF IT against the existing one. Do
-// not trust "it scanned OK" - that is exactly the failure mode. The TUTORIAL's
-// "Extending the example" recipe lists the edits.
+// Adding an object? Most callbacks match on type AND instance (directly, or via
+// GetCommandable()), so a new instance falls through them silently. TUTORIAL.md
+// "Add a second analog input" lists every edit, and why the result must be read
+// back and compared.
 // -----------------------------------------------------------------------------
 
 // REAL (floating point) - the Analog Input's Present_Value, and the Analog
@@ -560,7 +500,7 @@ function GetPropertyReal(
     value: Buffer,
     useArrayIndex: boolean,
     propertyArrayIndex: number,
-    _errorCode: Buffer // see "THE errorCode OUT-PARAMETER" above: we decline without naming an error
+    _errorCode: Buffer // declines without naming an error (see the section 3 header)
 ): boolean {
     if (deviceInstance !== g_deviceInstance) {
         return false;
@@ -698,8 +638,10 @@ function GetPropertyEnumerated(
 }
 
 // UNSIGNED INTEGER - the Multi-State Input's Present_Value, the Multi-State
-// Output's Priority_Array slots, and the Device's Vendor_Identifier (the stack
-// also uses Vendor_Identifier to build I-Am).
+// Output's Priority_Array slots, the Device's Vendor_Identifier (the stack also
+// uses Vendor_Identifier to build I-Am), and the Network Port's Reference_Port and
+// BACnet_IP_UDP_Port. (The stack answers a BACnet/IP port's APDU_Length itself,
+// so it is not served here.)
 function GetPropertyUnsignedInteger(
     deviceInstance: number,
     objectType: number,
@@ -738,10 +680,6 @@ function GetPropertyUnsignedInteger(
         return true;
     }
     if (objectType === OBJECT_TYPE_NETWORK_PORT && objectInstance === NETWORK_PORT_INSTANCE) {
-        if (propertyIdentifier === PROPERTY_IDENTIFIER_APDU_LENGTH) {
-            value.writeUInt32LE(MAX_APDU_LENGTH, 0);
-            return true;
-        }
         if (propertyIdentifier === PROPERTY_IDENTIFIER_REFERENCE_PORT) {
             value.writeUInt32LE(NETWORK_PORT_REFERENCE_PORT_NONE, 0);
             return true;
@@ -878,13 +816,15 @@ function ReturnCharacterString(
     encodingType: Buffer
 ): boolean {
     const bytes = Buffer.from(text, "utf8");
+    // The stack holds at most maxElementCount - 1 octets: a string that fills the
+    // whole buffer is refused, so cut it one octet shorter.
     // Truncate SILENTLY to fit the stack's buffer. maxElementCount is
     // MAX_CHARACTER_STRING_SIZE (256 in this build), and our longest strings
     // fit: DEVICE_DESCRIPTION with room to spare, and a --deviceName, which
     // ParseDeviceNameArg caps at 255 bytes - so this never trips here.
     // If you lengthen any served string, check it against that limit, or make
     // this truncation loud.
-    const length = Math.min(bytes.length, maxElementCount);
+    const length = Math.min(bytes.length, Math.max(maxElementCount - 1, 0));
     bytes.copy(value, 0, 0, length);
     valueElementCount.writeUInt32LE(length, 0);
     encodingType.writeUInt8(CHARACTER_STRING_ENCODING_UTF8, 0);
@@ -983,7 +923,9 @@ function GetPropertyCharacterString(
 }
 
 // -----------------------------------------------------------------------------
-// 2b. Property "set" callbacks - DS-WP-B (identical to B-SA, which defines them)
+// 4. Property Set callbacks: accept a client's WriteProperty (DS-WP-B)
+//    https://bacnetstack.com/documentation/api-reference/property-callbacks/
+//    https://bacnetstack.com/documentation/bibbs/ds-wp-b/
 //
 // The stack calls these when a client sends WriteProperty to a commandable
 // output's Present_Value. The value arrives already decoded into the matching
@@ -1127,31 +1069,58 @@ function SetPropertyNull(
 }
 
 // -----------------------------------------------------------------------------
-// 2c. DeviceCommunicationControl callback - the B-ASC addition (DM-DCC-B)
+// 5. DeviceCommunicationControl: a management station silences and resumes the
+//    device (DM-DCC-B)
+//    https://bacnetstack.com/documentation/using-the-stack/device-communication-control/
+//    https://bacnetstack.com/documentation/api-reference/service-callbacks/
 //
 // A management station sends DeviceCommunicationControl to tell a device to stop
-// or resume communicating - useful to quiet a noisy device during commissioning.
-// The CAS BACnet Stack runs the actual enable/disable state machine (and the
-// optional re-enable timer) for us; this callback's job is to (a) validate the
-// optional password and (b) let the application know what was asked.
+// or resume initiating messages - useful to quiet a noisy device during
+// commissioning. The CAS BACnet Stack runs the enable/disable state machine (and
+// the optional re-enable timer); this callback checks the optional password and
+// tells the application what was asked.
+//
+// Return true to accept. On a false return, set errorCode (a 4-byte Buffer) to
+// the error you mean, on every path - see the note at the end of the callback.
+// -----------------------------------------------------------------------------
+
+// The password check. A device with no configured password (g_dccPassword === "")
+// accepts any request. The stack hands over a Buffer holding exactly the password
+// octets the request carried (empty when it carried none). Compare the length
+// first, then the bytes, as raw octets against the configured password's UTF-8
+// bytes - never as decoded strings: a BACnet CharacterString may legitimately
+// contain a NUL, and decoding would re-interpret its bytes. The byte loop does
+// not stop at the first wrong byte, but do not read it as a security measure:
+// the password crosses the wire in PLAINTEXT, so it is a guard against
+// accidents, not a security boundary. If you need real protection, use
+// BACnet/SC.
+function PasswordAccepted(password: Buffer): boolean {
+    const required = Buffer.from(g_dccPassword, "utf8");
+    if (required.length === 0) {
+        return true; // no password required
+    }
+    if (password.length !== required.length) {
+        return false;
+    }
+    let diff = 0;
+    for (let i = 0; i < required.length; ++i) {
+        diff |= password[i] ^ required[i];
+    }
+    return diff === 0;
+}
+
+// DeviceCommunicationControl (DM-DCC-B).
 //
 //   enableDisable: 0 = enable (resume), 1 = disable (stop initiating AND
 //                  responding), 2 = disable-initiation (keep responding).
 //   useTimeDuration/timeDuration: if set, the device auto-re-enables after
 //                  timeDuration minutes. The stack handles that timer.
-//   password:      a Buffer holding exactly the password octets the request
-//                  carried (empty when it carried none) - in Node there is no
-//                  separate passwordLength argument; the Buffer has its own.
-//
-// Return true to accept (the stack then applies the new communication state), or
-// false with errorCode = password-failure to reject a bad password.
 //
 // NOTE (Protocol_Revision >= 20): the plain "disable" value (1) is DEPRECATED.
 // Even if this callback accepts it, the stack rejects the request with
 // service-request-denied - the standard now expects "disable-initiation" (2)
-// (the device keeps answering reads but stops initiating). So at rev 30 only
-// enable (0) and disable-initiation (2) actually take effect.
-// -----------------------------------------------------------------------------
+// (the device keeps answering reads but stops initiating). So at revision 30
+// only enable (0) and disable-initiation (2) actually take effect.
 function DeviceCommunicationControl(
     deviceInstance: number,
     enableDisable: number,
@@ -1167,38 +1136,12 @@ function DeviceCommunicationControl(
         return false;
     }
 
-    // Check the password if this device requires one. A device with no configured
-    // password (g_dccPassword === "") accepts any request.
-    //
-    // Compare by LENGTH FIRST, then bytes - as raw octets, not as strings. A
-    // BACnet CharacterString may legitimately contain embedded NULs, and turning
-    // the Buffer into a JS string first would also re-decode its bytes; compare
-    // what crossed the wire against the configured password's UTF-8 bytes.
-    //
-    // On a mismatch we set errorCode = password-failure, and the stack pairs
-    // that specific code with Error Class = SECURITY (clause 16.1.1.3.1).
-    //
-    // NOTE ON SECURITY, because this is a tutorial and the honest answer matters:
-    // a DCC password crosses the wire in PLAINTEXT. This is not a security
-    // boundary - it is a guard against accidents. Anyone who can time this
-    // compare can simply sniff the password instead. If you need real protection,
-    // use BACnet/SC.
-    const required = Buffer.from(g_dccPassword, "utf8");
-    if (required.length > 0) {
-        let matches = password.length === required.length;
-        if (matches) {
-            for (let i = 0; i < required.length; ++i) {
-                if (password[i] !== required[i]) {
-                    matches = false;
-                    break;
-                }
-            }
-        }
-        if (!matches) {
-            console.log("DeviceCommunicationControl: REJECTED (password failure)");
-            errorCode.writeUInt32LE(ERROR_CODE_PASSWORD_FAILURE, 0);
-            return false;
-        }
+    // On a mismatch, password-failure: the stack pairs that code with Error Class
+    // SECURITY (clause 16.1.1.3.1).
+    if (!PasswordAccepted(password)) {
+        console.log("DeviceCommunicationControl: REJECTED (password failure)");
+        errorCode.writeUInt32LE(ERROR_CODE_PASSWORD_FAILURE, 0);
+        return false;
     }
 
     // NOTE: the stack applies the deprecation rule AFTER this callback. For the
@@ -1233,7 +1176,7 @@ function DeviceCommunicationControl(
 }
 
 // -----------------------------------------------------------------------------
-// 2d. The I-Am heartbeat - what DeviceCommunicationControl silences
+// 6. The I-Am heartbeat: what DeviceCommunicationControl silences
 //
 // Every HEARTBEAT_SECONDS the device broadcasts an unsolicited I-Am, announcing
 // that it is still on the network (DM-DDB-B: the B device initiates I-Am). This
@@ -1273,7 +1216,7 @@ function HeartbeatTick(): void {
 }
 
 // -----------------------------------------------------------------------------
-// 3. main()
+// 7. main(): load the stack, create the device and its objects, then run it
 // -----------------------------------------------------------------------------
 function fail(message: string): never {
     console.log(`Error: ${message}`);
@@ -1291,10 +1234,8 @@ async function main(): Promise<void> {
         process.exit(1);
     }
 
-    // g_firmwareRevision (Device object property 44): the STACK's version, not
-    // this example's own (that is Application_Software_Version / APP_VERSION).
-    // Must happen after LoadBACnetFunctions() and before the Device object is
-    // ever readable.
+    // Firmware_Revision is the stack's version (Application_Software_Version is
+    // APP_VERSION). Set it after LoadBACnetFunctions(), which loads these getters.
     g_firmwareRevision =
         `${BACnetStack_GetAPIMajorVersion()}.${BACnetStack_GetAPIMinorVersion()}.` +
         `${BACnetStack_GetAPIPatchVersion()}.${BACnetStack_GetAPIBuildVersion()}`;
@@ -1340,7 +1281,8 @@ async function main(): Promise<void> {
     // identifies a link by its Network Port INSTANCE, so the transport callbacks
     // (and every I-Am) have to name the one added below.
     RegisterCommonCallbacks(udp, NETWORK_PORT_INSTANCE);
-    // The property callbacks are specific to this example.
+    // The property callbacks are specific to this example (sections 3 and 4).
+    // https://bacnetstack.com/documentation/api-reference/property-callbacks/
     BACnetStack_RegisterCallbackGetPropertyReal(GetPropertyReal);
     BACnetStack_RegisterCallbackGetPropertyEnumerated(GetPropertyEnumerated);
     BACnetStack_RegisterCallbackGetPropertyUnsignedInteger(GetPropertyUnsignedInteger);
@@ -1354,7 +1296,8 @@ async function main(): Promise<void> {
     BACnetStack_RegisterCallbackSetPropertyEnumerated(SetPropertyEnumerated);
     BACnetStack_RegisterCallbackSetPropertyUnsignedInteger(SetPropertyUnsignedInteger);
     BACnetStack_RegisterCallbackSetPropertyNull(SetPropertyNull);
-    // The DeviceCommunicationControl callback makes this a B-ASC (DM-DCC-B).
+    // The DeviceCommunicationControl callback makes this a B-ASC (DM-DCC-B;
+    // section 5).
     BACnetStack_RegisterCallbackDeviceCommunicationControl(DeviceCommunicationControl);
 
     // --- Create the device --------------------------------------------------
@@ -1381,13 +1324,12 @@ async function main(): Promise<void> {
 
     // Discovery: Who-Is/I-Am (DM-DDB-B) and Who-Has/I-Have (DM-DOB-B).
     //
-    // These need enabling even though the device already ANSWERS them. The
-    // stack's service defaults are whoIs + whoHas + readProperty only - iAm and
-    // iHave are left FALSE. Who-Is is answered and the start-up I-Am is sent
-    // regardless, because neither is gated on the bit; but
-    // Protocol_Services_Supported is emitted verbatim from that bitstring, so
-    // without these calls the device DOES I-Am and I-Have while telling every
-    // client it supports neither. The README claims DM-DDB-B and DM-DOB-B; this
+    // These need enabling even though the device already ANSWERS them. By
+    // default the stack enables only Who-Is, Who-Has and ReadProperty. Who-Is is
+    // answered and the start-up I-Am is sent regardless, but
+    // Protocol_Services_Supported lists only the enabled services, so without
+    // these calls the device sends I-Am and I-Have while telling every client it
+    // supports neither. The README claims DM-DDB-B and DM-DOB-B; this
     // is what makes the claim true on the wire.
     if (
         !BACnetStack_SetServiceEnabled(g_deviceInstance, SERVICE_WHO_IS, true) ||
@@ -1411,7 +1353,7 @@ async function main(): Promise<void> {
         fail(`Failed to add Multi-State Input ${MULTI_STATE_INPUT_INSTANCE} (Hot Pink).`);
     }
 
-    // --- Add the commandable OUTPUT objects (inherited from B-SA) ------------
+    // --- Add the commandable OUTPUT objects ---------------------------------
     // These accept WriteProperty. We make each one commandable below.
     if (!BACnetStack_AddObject(g_deviceInstance, OBJECT_TYPE_ANALOG_OUTPUT, ANALOG_OUTPUT_INSTANCE)) {
         fail(`Failed to add Analog Output ${ANALOG_OUTPUT_INSTANCE} (Chartreuse).`);
@@ -1424,6 +1366,7 @@ async function main(): Promise<void> {
     }
 
     // --- Add the Network Port object ----------------------------------------
+    // https://bacnetstack.com/documentation/data-links/bacnet-ip/network-port/
     // Every BACnet device (Protocol_Revision 17+) must have at least one Network
     // Port object describing the port it talks on. This one is the BACnet/IP
     // application port; it is the lowest layer, so its reference port is "none".
@@ -1484,7 +1427,7 @@ async function main(): Promise<void> {
         }
     }
 
-    // The Simulation's test-only disconnected-valve hook (section 1b).
+    // The simulation's test-only disconnected-valve hook (section 2).
     g_actuatorFaultFile = process.env[ACTUATOR_FAULT_FILE_VARIABLE] ?? "";
 
     // --- Make the output objects commandable --------------------------------
@@ -1493,25 +1436,13 @@ async function main(): Promise<void> {
     // writing NULL relinquishes it, and the highest-priority non-null slot (or
     // Relinquish_Default) wins.
     //
-    // WORTH KNOWING BEFORE YOU COPY THIS: for ANALOG/BINARY/MULTI-STATE OUTPUT
-    // the three calls below are effectively NO-OPS - they re-state defaults the
-    // stack already applies. On those types Present_Value is required and
-    // writable, Priority_Array and Relinquish_Default are required, and the stack
-    // treats Present_Value as commandable unconditionally. Delete this loop and
-    // these objects still accept WriteProperty.
-    //
-    // So why keep it? Because it states the commandable contract in one visible
-    // place, and because it becomes LOAD-BEARING the moment you copy this pattern
-    // to an optionally-commandable type - Analog Value, Binary Value, Multi-State
-    // Value. There Priority_Array and Relinquish_Default are OPTIONAL, and the
-    // stack requires BOTH to be enabled before it will treat the object as
-    // commandable. Omit these calls on an Analog Value and it silently is not
-    // commandable - it accepts the write and ignores it.
-    //
-    // Carry the INSTANCE alongside the type rather than assuming instance 1. On
-    // these output types the distinction is benign (see above) - but it is fatal
-    // on a Value type, where the enable must land on the exact object you mean.
-    // Say what you mean, so the pattern stays correct when it is copied.
+    // On an Output object these calls only repeat what the stack already does.
+    // They matter when you copy the pattern to a Value object (Analog, Binary or
+    // Multi-State Value): there Priority_Array and Relinquish_Default are optional,
+    // and the object is commandable only once both are enabled - so enable them on
+    // the exact type AND instance you mean. TUTORIAL.md "What each object type
+    // needs you to serve" lists what a commandable object needs; more:
+    // https://bacnetstack.com/documentation/using-the-stack/serving-property-values/
     const outputs = [
         { type: OBJECT_TYPE_ANALOG_OUTPUT, instance: ANALOG_OUTPUT_INSTANCE },
         { type: OBJECT_TYPE_BINARY_OUTPUT, instance: BINARY_OUTPUT_INSTANCE },
@@ -1535,12 +1466,14 @@ async function main(): Promise<void> {
     console.log(`FYI: Device ${g_deviceInstance} ("${g_deviceName}") ready. Vendor ID ${VENDOR_IDENTIFIER}. Press 'h' for help.`);
 
     // --- Run the stack ------------------------------------------------------
-    // The C++ edition calls BACnetStack_Tick() in a while() loop every 1 ms. In
-    // Node the event loop must stay free, so the same loop body runs from a
-    // 10 ms timer AND as soon as a datagram arrives (SimpleUDP.onDatagramQueued),
-    // so a request is answered without waiting for the timer. Tick() returns true
-    // while it did work, so it is drained; the actuator Simulation and the I-Am
-    // heartbeat step beside it.
+    // BACnetStack_Tick() processes incoming messages and timers. Node's event
+    // loop must stay free to receive datagrams, so instead of a blocking loop
+    // runLoop() runs from a 10 ms timer, and also as soon as a datagram arrives
+    // (SimpleUDP.onDatagramQueued), so a request is answered without waiting for
+    // the timer. Tick() returns true while it did work, so it is called until it
+    // returns false; the actuator simulation and the I-Am heartbeat step beside
+    // it.
+    // https://bacnetstack.com/documentation/using-the-stack/lifecycle/
     let loopScheduled = false;
     const runLoop = (): void => {
         loopScheduled = false;

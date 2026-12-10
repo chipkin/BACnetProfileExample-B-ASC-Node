@@ -9,12 +9,12 @@ Guidance for AI coding agents working in this repository. See
 A **tutorial** Node.js/TypeScript example that implements the BACnet
 **B-ASC** (Application Specific Controller) profile using the CAS BACnet
 Stack's npm package: a BACnet/IP controller with three commandable outputs
-(DS-WP-B) whose **Simulation** feeds three read-only inputs (DS-RP-B), that
+(DS-WP-B) whose **simulation** feeds three read-only inputs (DS-RP-B), that
 answers DeviceCommunicationControl (DM-DCC-B), announces itself with an I-Am
 heartbeat that DCC silences, and is discoverable (DM-DDB-B, DM-DOB-B). Part of
 the BACnet profile example series - it is a faithful translation of
-BACnetProfileExample-B-ASC-CPP (v1.4.0): same objects, names, commanding,
-Simulation, heartbeat, DCC handling, test-only hooks, section layout and
+BACnetProfileExample-B-ASC-CPP: same objects, names, commanding,
+simulation, heartbeat, DCC handling, test-only hooks, section layout and
 `BACnetStack_*` function names, and the same Wire Tests pass against both. The
 top priority is that the code reads like a tutorial a customer can learn from
 and copy-paste. Favour clarity over cleverness.
@@ -23,10 +23,10 @@ and copy-paste. Favour clarity over cleverness.
 
 This repository is self-contained:
 
-- `main.ts` - the whole application, numbered sections like the C++
-  `main.cpp` (§1 configuration and the `Commandable` priority array, §1b the
-  actuator Simulation, §2 get callbacks, §2b set callbacks, §2c the
-  DeviceCommunicationControl callback, §2d the I-Am heartbeat, §3 main).
+- `main.ts` - the whole application, seven numbered sections like the C++
+  `main.cpp` (§1 configuration and the `Commandable` priority array, §2 the
+  actuator simulation, §3 get callbacks, §4 set callbacks, §5 the
+  DeviceCommunicationControl callback, §6 the I-Am heartbeat, §7 main).
 - `tests/` - the Wire Tests, copied from B-ASC-CPP; `tests/launch.py` is the
   only addition (`--exe` takes a command line, default `node dist/main.js`).
 - `wiretest/` - the series' shared Python Wiretest Harness, vendored
@@ -39,8 +39,7 @@ This repository is self-contained:
   only.
 - `TUTORIAL.md` - how to extend and review the example. Long-form material
   that would bloat the README belongs here.
-- `TODO.md` - known stack / adapter defects found while porting, with
-  evidence (not filed).
+- `TODO.md` - open items: known gaps and what is not implemented on purpose.
 - `docs/PICS.md` - the Protocol Implementation Conformance Statement. Its
   objects-and-properties section is GENERATED from `docs/objects.json`; do
   not hand-edit between the `OBJECTS-PROPERTIES` markers.
@@ -80,8 +79,8 @@ C++17 toolchain. The addon is built from the pinned submodule, never pulled
 from a registry.
 
 **The stack binary is never committed and never released.** The addon
-(`submodules/cas-bacnet-stack/projects/npm/build/Release/cas-bacnet-stack.node`;
-the stack keeps its `binding.gyp` in `projects/npm/`) is build
+(`submodules/cas-bacnet-stack/adapters/node/addon/build/Release/cas-bacnet-stack.node`;
+the stack keeps its `binding.gyp` in `adapters/node/addon/`) is build
 output; `.gitignore` covers `*.node`, `*.dll`, `*.so*`, `*.lib`, `*.a` and
 friends, and `.github/workflows/release.yml` publishes source only. Check:
 `git ls-files | grep -iE '\.(dll|so|node|lib|a)$'` prints nothing.
@@ -89,7 +88,7 @@ friends, and `.github/workflows/release.yml` publishes source only. Check:
 ## Run
 
 ```bash
-npm start [-- --port 47821 --deviceID N --deviceName "<name>" --dcc-password S]   # node dist/main.js
+npm start [-- --port 47828 --deviceID N --deviceName "<name>" --dcc-password S]   # node dist/main.js
 npm run typecheck                                           # tsc --noEmit
 ```
 
@@ -109,16 +108,21 @@ simulated temperature (Analog Input 1). With stdin a pipe, writing `q` quits.
   `Relinquish_Default` in the app (the `Commandable` interface); let the stack
   resolve `Present_Value`. Writes land via the `SetProperty*` callbacks
   (value) and `SetPropertyNull` (relinquish).
-- The outputs act through the **Simulation** in `main.ts` section 1b
-  (`ActuatorSimulationTick()`), driven by `ResolvedCommand()`; it is outside
-  the BACnet Surface and labelled so in the README. Its disconnected-valve hook
+- The outputs act through the **simulation** in `main.ts` section 2
+  (`ActuatorSimulationTick()`), driven by `ResolvedCommand()`; it is not BACnet
+  code, and the README says so. Its disconnected-valve hook
   is test-only (`CAS_EXAMPLE_TEST_ACTUATOR_FAULT_FILE`, an environment
   variable) - never a command-line option or a menu key.
-- DeviceCommunicationControl (DM-DCC-B): the stack runs the enable/disable
-  state machine; the `DeviceCommunicationControl` callback only validates the
-  password (`g_dccPassword`, from `--dcc-password`, compared as UTF-8 octets
-  against the `password` Buffer, length first) and logs. What it silences is
-  the I-Am heartbeat (`HeartbeatTick()`, every 5 s): the stack refuses to send
+- Copy source: the commandable outputs, their Set callbacks (section 4) and the
+  actuator simulation (section 2) are the B-SA-CPP example's code, by way of
+  B-ASC-CPP; keep them in step with it.
+- DeviceCommunicationControl (DM-DCC-B, section 5): the stack runs the
+  enable/disable state machine; the `DeviceCommunicationControl` callback only
+  checks the password with `PasswordAccepted()` (`g_dccPassword`, from
+  `--dcc-password`, compared as UTF-8 octets against the `password` Buffer,
+  length first) and logs. Use `PasswordAccepted()` for any other password
+  compare. What it silences is the I-Am heartbeat (`HeartbeatTick()`,
+  section 6, every 5 s): the stack refuses to send
   it while `disable-initiation` is in force; the example keeps no DCC state of
   its own. This callback must set `errorCode` on every `false` return.
 - The application calls `LoadBACnetFunctions()` once, first, and checks it.
@@ -127,7 +131,7 @@ simulated temperature (Analog Input 1). With stdin a pipe, writing `q` quits.
 - The stack PULLS: callbacks serve values; out-params are `Buffer`s
   (`value.writeFloatLE(v, 0)`; CharacterString writes byte count + UTF-8 tag).
   Every `GetProperty*` callback ends with a trailing `errorCode: Buffer`
-  out-param (stack issue #974) - leave it alone on a catch-all `return false`;
+  out-param - leave it alone on a catch-all `return false`;
   set it only where this device knows the read is wrong (`State_Text` out of
   range is the one case).
 - The 6-byte IPv4 connection string (4 octets + BIG-endian port) is packed in
@@ -141,7 +145,7 @@ simulated temperature (Analog Input 1). With stdin a pipe, writing `q` quits.
 ## How to verify a change
 
 The Wire Tests in `tests/` automate this (README "Wire Tests"): discovery,
-commanding, the actuator Failure Modes, and DeviceCommunicationControl
+commanding, the actuator failure modes, and DeviceCommunicationControl
 silencing and resuming the heartbeat -
 `npm run build && python tests/run_wire_tests.py --port <free port>` (about 4
 minutes). Run them after any change; they end with `ALL WIRE TESTS PASSED`. A

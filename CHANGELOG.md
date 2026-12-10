@@ -8,6 +8,72 @@ and this project adheres to
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-09
+
+### Changed
+
+- Updated to CAS BACnet Stack 6.x `343774c8` (6.3.0, 2026-12-09). The PICS
+  Firmware Revision is now 6.3.0.0, and the VeriBACnet project (device snapshot,
+  EPICS and IUT description) is re-captured from the 6.3.0 build.
+- **Links to the stack documentation on bacnetstack.com:** the profile and BIBB
+  pages, the Node.js package, building the examples and presets, the
+  new-device checklist, serving property values, the property and service
+  callbacks, DeviceCommunicationControl, the Network Port and the
+  `BACnetStack_Tick()` lifecycle. The README's "What is BACnet?" now points to
+  the BACnet primer.
+- **The profile example table** links each profile to its bacnetstack.com page,
+  and names the stack issues blocked examples wait on without linking them.
+- **README in the series order:** a new "What is the B-ASC profile?" section;
+  DeviceCommunicationControl moves under the scenario, after the actuator
+  simulation. The intro and `main.ts` describe how this edition reaches the
+  stack (its npm package, a native Node addon) on their own terms, not as a
+  difference from the C++ edition. The Versions line names one stack version.
+  The command that checked which addon was built is gone, and the options table
+  says this port has no `--xml`. The Windows Wire Test command and the
+  `npm start` example use port 47828, the runner's default.
+- **`main.ts` sections numbered 1 to 7** in file order (configuration, the
+  actuator simulation, Get callbacks, Set callbacks, DeviceCommunicationControl,
+  the I-Am heartbeat, main), each header saying what the section does.
+- **One password compare:** `PasswordAccepted()` does the
+  DeviceCommunicationControl password check, as in the C++ edition.
+- **Shorter comments in `main.ts`:** the property callback section explains the
+  `errorCode` argument and the stack's fallback in a few lines and links the
+  tutorial; the commandable-output and run-loop comments no longer compare this
+  port with the C++ one. History notes are gone.
+- **Plain words instead of undefined terms** ("Simulation", "BACnet Surface",
+  "Failure Mode", "Peer", "Profile Function"); the README defines the Wire Tests.
+- **`tests/discovery_test.py`** describes its three named Network Port reads
+  instead of citing issue numbers, in its comments and check messages.
+- **TUTORIAL.md** lists what the Network Port needs you to serve.
+- **TODO.md** lists open items only. The record of the fixed Node adapter defect
+  (the DeviceCommunicationControl callback's `errorCode` Buffer was not seeded
+  from the stack's preset; fixed in the stack since 6.x `69b6249f`) and the note
+  about the BTL run are gone.
+- CI: the checkout no longer leaves the access token in `.git/config`
+  (`persist-credentials: false`).
+- docs/PICS.md gives Firmware Revision 6.1.2.0, the stack this example is built
+  on.
+
+### Fixed
+
+- `GetPropertyUnsignedInteger` no longer has a branch for the Network Port's
+  `APDU_Length`: the stack answers it for a BACnet/IP port and never asks.
+- `ReturnCharacterString` cuts a too-long string to `maxElementCount - 1`
+  bytes: the stack refuses a string that fills its whole buffer.
+- `main.ts` and TUTORIAL.md said a missed `Object_Name` reads back as
+  `"undefined"`; with this stack it reads back as `"Object <type>,<instance>"`.
+  TUTORIAL.md said an unset DeviceCommunicationControl `errorCode` puts
+  `success(84)` on the wire; it is answered `security` / `password-failure`.
+- README and AGENTS.md: the stack addon is built in the submodule's
+  `adapters/node/addon/build/Release/`, not `projects/npm/build/Release/`.
+- **The VeriBACnet project matches this build again**, so its 7.1.1 and 7.1.3
+  pass (they failed). The device snapshot is re-captured; the EPICS and IUT
+  description give Firmware_Revision 6.1.2.0 (they had 6.0.23.0), and the EPICS
+  lists the Network Port's BBMD_Accept_FD_Registrations,
+  BBMD_Broadcast_Distribution_Table and BBMD_Foreign_Device_Table, which stack
+  6.1.2 lists on every BACnet/IP port it can make a BBMD (Table 12-71.3,
+  footnote 4).
+
 ## [1.2.1] - 2026-11-02
 
 Built on CAS BACnet Stack 6.x (`1e7dffe2b`, stack 6.0.23, Node package 6.1.2).
